@@ -156,6 +156,7 @@ cd - && ./script/build-tui.sh
 - 上游 2.4.0 的「新设计默认开、默认主题换成新版 `opencode`」不影响本机：`cli.json` 的 `theme.name: "system"` 仍是合法值，主题表里保留 `opencode-classic`；`session.verbosity`、`tabs.mode` 字段也还在。
 - 我们的 `home/footer.tsx` 补丁把版本行挪进 `BackendVersion` 后，`View` 里的 `visibility` 成了未使用变量（`TS6133`），已删。
 - **ante-sdk 0.3.5 → 0.3.9**：0.3.8 把 `Usage.cache_creation_tokens` 改名为 `cache_write_tokens`，协议结构体没有 serde 重命名，`meta.json` 的同名字段跟着变。`src/main.rs` 四处置换；`/stats` 折会话 meta 时新旧键都认（取较大值，两键互斥不会重复计）。`ModelSpec` 去掉 `top_p`/`top_k`、新增可选 `compact_at`，`SessionRequest.rollover` 与 `SessionInfo.rolled_from` 都是可选字段，本仓未引用。
+- **ante-sdk 0.3.9 → 0.4.1**：0.4.1 把 `Evt::Info`/`Evt::Error` 从字符串改成 `Notice { kind, headline, details }`，删掉 `InfoBlockStart`/`InfoBlockAppend`，`TurnEndStatus::Error` 改成 tuple 变体（线格式仍是同一个对象）。`/compact` 的 no-op 现在是一条 `Info { headline: "Context is already within budget; nothing to compact." }`，垫片按 headline 识别并补 `session.compaction.started/ended`；其余 Info 只进日志。报错/回溯拒绝经 `Notice` 的 `Display` 转成原文。`Op::RegisterLocalProvider`/`RestoreLocalProvider` 被删，本仓未引用。
 - **测试结果（2026-11-24 全量）**：Rust **93/93**、client **270/270**；TUI 1725 通过 / 2 skip / **12 失败**，失败名与上次记录的基线一致（resync 对话框 ×2、footer metrics、reconnect），外加本仓故意摘掉的 `/terminal`、`/fork` 用例；上次的 `art` 基线失败这次没有复现。
 - **PTY 探针（2026-11-24 实测）**：首页 logo 与 `ante 0.3.9 · antex 2026-11-24` 版本行、`/models` 的供应商名、`/connect` 的 Popular 排序（OpenAI Subscription 与 Antix 在前）、`/sh` 过滤后 share/fork/terminal/update 均不出现、一次真回合（回复渲染、额度面板、MCP 连接、token 统计）。`cli.json` 升级后没有被重写。
 

@@ -2616,8 +2616,6 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
     // call's own generation time instead of 0 — the same thing the real server
     // reports `started` for (dispatch, before waiting on the provider).
     let mut step_anchor = now_ms();
-    let mut compact_block: Option<String> = None;
-    let mut compact_text = String::new();
     // The session Herdr was last told about, so a switch is reported once.
     let mut herdr_session: Option<String> = None;
 
@@ -3154,37 +3152,20 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                     step_anchor = now_ms();
                 }
             }
-            // Ante reports a compaction as an info block (`compact-op_…`), not
-            // through CompactStart/CompactEnd — those only fire for a real
-            // reduction, and the no-op path ("nothing to compact") sends just the
-            // block. Both are mirrored so the client never sits on "queued".
-            Evt::InfoBlockStart { id: block, header, .. } => {
-                if block.starts_with("compact") {
-                    compact_block = Some(block.clone());
-                    compact_text.clear();
+            // Ante 0.4.1 folded the old InfoBlockStart/Append pair into one
+            // `Info` notice. The no-op compact path ("nothing to compact")
+            // arrives here with no id to match on; its headline is the
+            // discriminator. A real reduction still comes through
+            // CompactStart/CompactEnd, handled below.
+            Evt::Info(notice) => {
+                if notice.headline.to_ascii_lowercase().contains("nothing to compact") {
                     let recent = store.ante.last_user.lock().map(|s| s.clone()).unwrap_or_default();
                     store.publish_durable(
                         "session.compaction.started",
                         json!({ "sessionID": session, "reason": "manual", "recent": recent }),
                         &session,
                     );
-                    compact_text = header;
-                }
-            }
-            Evt::InfoBlockAppend { id: block, detail } => {
-                if compact_block.as_deref() == Some(block.as_str()) {
-                    store.publish_durable(
-                        "session.compaction.delta",
-                        json!({ "sessionID": session, "text": detail }),
-                        &session,
-                    );
-                    // Ante has no end event: the first detail means the block is
-                    // no longer loading, so this is where the client's item settles.
-                    let text = if compact_text.is_empty() {
-                        detail.clone()
-                    } else {
-                        format!("{compact_text} — {detail}")
-                    };
+                    let text = notice.to_string();
                     let model_now = store
                         .ante
                         .model
@@ -3204,7 +3185,10 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         }),
                         &session,
                     );
-                    compact_block = None;
+                } else {
+                    // Other notices are for the log; the old InfoBlock path
+                    // did not surface them either.
+                    log_line(&format!("ante: {notice}"));
                 }
             }
             // Ante compacts for real; mirror it as opencode's compaction events.
@@ -3278,7 +3262,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                 }
             }
             Evt::TurnEnd { status, .. } => {
-                let failed = matches!(status, ante_sdk::protocol::TurnEndStatus::Error { .. });
+                let failed = matches!(status, ante_sdk::protocol::TurnEndStatus::Error(_));
                 // The turn is over either way — the TUI is taking input again.
                 herdr::report("idle", None, Some(&session));
                 // Whatever is still open is the turn's last step -- the one the
@@ -3289,7 +3273,10 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                 // never answered); the block must not be left open.
                 close_reasoning!();
                 let mut failure = None;
-                if let ante_sdk::protocol::TurnEndStatus::Error { kind, headline, details } = &status {
+                if let ante_sdk::protocol::TurnEndStatus::Error(notice) = &status {
+                    let kind = &notice.kind;
+                    let headline = &notice.headline;
+                    let details = &notice.details;
                     // Without this the failure is invisible: the turn ends with no
                     // text, so the TUI just sits there looking idle.
                     //
@@ -3379,7 +3366,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             Evt::Error(message) => {
                 if let Some(wait) = store.ante.rewind_wait.lock().ok().and_then(|mut slot| slot.take()) {
                     log_line(&format!("ante: 回溯被拒：{message}"));
-                    let _ = wait.send(Err(message));
+                    let _ = wait.send(Err(message.to_string()));
                 }
             }
             // The conversation was rewound: Ante keeps the old log lines and
@@ -5426,7 +5413,7 @@ fn replay_session(id: &str, handed: &[(String, String)]) -> Vec<Value> {
                 // figure: the client drops the *whole turn* when one step lacks it.
                 // This step adds no duration of its own.
                 mark_streamed!();
-                let failed = matches!(&status, ante_sdk::protocol::TurnEndStatus::Error { .. });
+                let failed = matches!(&status, ante_sdk::protocol::TurnEndStatus::Error(_));
                 if let Some(fold) = step.take() {
                     if let Some(tokens) = fold.tokens {
                         messages[fold.message]["tokens"] = tokens;
@@ -5436,7 +5423,10 @@ fn replay_session(id: &str, handed: &[(String, String)]) -> Vec<Value> {
                 }
                 // A failed turn ends with no answer at all; the log is the only
                 // place the reason survives, so it lands as its own message.
-                if let ante_sdk::protocol::TurnEndStatus::Error { kind, headline, details } = &status {
+                if let ante_sdk::protocol::TurnEndStatus::Error(notice) = &status {
+                    let kind = &notice.kind;
+                    let headline = &notice.headline;
+                    let details = &notice.details;
                     let message = if details.is_empty() {
                         headline.clone()
                     } else {
@@ -7132,11 +7122,13 @@ mod tests {
             turn_start(),
             ante_sdk::protocol::Evt::TurnEnd {
                 turn_id: ante_sdk::protocol::Id::new("op_t"),
-                status: ante_sdk::protocol::TurnEndStatus::Error {
-                    kind: Some("rate_limited".to_string()),
-                    headline: "限流了".to_string(),
-                    details: Vec::new(),
-                },
+                status: ante_sdk::protocol::TurnEndStatus::Error(
+                    ante_sdk::protocol::Notice {
+                        kind: Some("rate_limited".to_string()),
+                        headline: "限流了".to_string(),
+                        details: Vec::new(),
+                    },
+                ),
                 steps: 1,
             },
         ]);
@@ -7155,6 +7147,24 @@ mod tests {
             failed[0]["data"]["assistantMessageID"],
             failed[1]["data"]["assistantMessageID"],
             "the outage is attached to the failed row, not a new one"
+        );
+    }
+
+    #[test]
+    fn a_no_op_compact_notice_settles_the_compaction_row() {
+        // Ante 0.4.1 sends the no-op path as one Info notice with neither an
+        // id nor a kind; the old InfoBlock pair is gone, so the headline is
+        // the only discriminator. The row still has to be opened and closed.
+        let seen = run_pump(vec![ante_sdk::protocol::Evt::Info(
+            "Context is already within budget; nothing to compact.".into(),
+        )]);
+        let started = step_events(&seen, "session.compaction.started");
+        let ended = step_events(&seen, "session.compaction.ended");
+        assert_eq!(started.len(), 1);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(
+            ended[0]["data"]["text"],
+            json!("Context is already within budget; nothing to compact.")
         );
     }
 
