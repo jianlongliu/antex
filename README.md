@@ -263,8 +263,9 @@ antex-tui --server http://127.0.0.1:41999     # terminal B: the client
   scribble over the TUI. `serve` mode logs to stdout.
 - **Startup self-check.** Without `ante` the shim exits rather than leaving a TUI that swallows messages.
   If `ante --version` and the compiled-in `ante-sdk` disagree on the *version series* (first two
-  components, e.g. `0.3.x`), it warns — Ante and its SDK have never shipped in lockstep, so comparing
-  full versions would warn on every launch.
+  components, e.g. `0.3.x`), it writes a warning to the log — Ante and its SDK have never shipped in
+  lockstep, so comparing full versions would warn on every launch. The check never prints to the
+  terminal; the TUI owns it next.
 - **Remote use needs a tty:** `ssh -t <host> '~/.local/bin/antex'`.
 
 ## 使用
@@ -294,7 +295,7 @@ antex-tui --server http://127.0.0.1:41999     # 终端 B：客户端
 
 - **可以多开。** 一体化模式下端口被占会**自动往后顺延**（并打印改用哪个）。`serve` 模式相反——按你给的端口，被占就明确报错，免得客户端连错服务。
 - **日志。** 一体化模式写 `/tmp/antex.log`（macOS 是 `$TMPDIR/antex.log`），写 stdout 会糊在 TUI 上；`serve` 模式仍打在 stdout。
-- **启动自检。** 找不到 `ante` 直接退出，不留一个「消息全石沉大海」的 TUI。`ante --version` 与编进二进制的 `ante-sdk` **不在同一版本系列**（前两段，如 `0.3.x`）才警告——Ante 与它发的 sdk 从来不同步，比全等会每次启动都误报。
+- **启动自检。** 找不到 `ante` 直接退出，不留一个「消息全石沉大海」的 TUI。`ante --version` 与编进二进制的 `ante-sdk` **不在同一版本系列**（前两段，如 `0.3.x`）才在日志里写一行警告——Ante 与它发的 sdk 从来不同步，比全等会每次启动都误报。自检结果只进日志，不打印到终端。
 - **远程使用要带 `-t`**（TUI 要 tty）：`ssh -t <主机> '~/.local/bin/antex'`。
 
 ---

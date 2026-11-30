@@ -1893,16 +1893,6 @@ fn ante_executable() -> Option<std::path::PathBuf> {
     fallback.is_file().then_some(fallback)
 }
 
-/// Startup-only reporting: the log line is the durable copy, plus stderr for
-/// when the user is watching the terminal and the TUI has not taken it over
-/// yet. In serve mode stdout already says it, so stderr would only double up.
-fn report_startup(line: &str) {
-    log_line(line);
-    if LOG_FILE.get().and_then(|slot| slot.as_ref()).is_some() {
-        eprintln!("{line}");
-    }
-}
-
 /// Start-up self-check.
 ///
 /// The shim is useless without an `ante` it can speak to, and the failure the
@@ -1910,6 +1900,10 @@ fn report_startup(line: &str) {
 /// prompt goes nowhere. So this runs before the TUI does and writes down what
 /// it found, including the one thing that silently breaks across Ante releases
 /// — a protocol/`ante-sdk` version mismatch.
+///
+/// Findings go to the log only. The TUI takes the terminal a moment later, so
+/// anything printed here is noise the user cannot act on; a post-mortem reads
+/// `/tmp/antex.log` anyway.
 async fn ante_selfcheck() {
     let Some(bin) = ante_executable() else {
         let msg = format!(
@@ -1920,7 +1914,7 @@ async fn ante_selfcheck() {
              Without it the TUI still opens and every message goes nowhere, so this exits here.\n\
              Install Ante, or point ANTE_BIN at it."
         );
-        report_startup(&msg);
+        log_line(&msg);
         std::process::exit(1);
     };
     let built = env!("ANTE_SDK_VERSION");
@@ -1939,7 +1933,7 @@ async fn ante_selfcheck() {
                 bin.display(),
                 bin.display()
             );
-            report_startup(&msg);
+            log_line(&msg);
         }
         Some(found) => log_line(&format!(
             "自检：{} → ante {found}；antex 编译于 ante-sdk {built}，同一版本系列（协议按系列走）\n\
@@ -6401,7 +6395,8 @@ async fn main() {
     // this is inert (see `mod herdr`). Reports go out with every turn, so
     // there is nothing to set up here.
 
-    // Fail loudly here instead of turning into an interface that does nothing.
+    // Write down what we found instead of turning into an interface that does
+    // nothing. The log is the only reader: the TUI owns the terminal next.
     ante_selfcheck().await;
 
     let store = Store::new();
