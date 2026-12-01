@@ -4,6 +4,7 @@ import { createStore, produce, reconcile } from "solid-js/store"
 import { useConfig } from "../../config"
 import { useData } from "../../context/data"
 import { useClient } from "../../context/client"
+import { useToastOptional } from "../../ui/toast"
 import {
   append,
   completePrevious,
@@ -52,6 +53,7 @@ export function createSessionRows(
   const data = useData()
   const client = useClient()
   const config = useConfig()
+  const toast = useToastOptional()
   const [rows, setRows] = createStore<(SessionRow & { key?: string })[]>([])
   const revertBoundary = () => data.session.get(sessionID())?.revert?.messageID
   const turnTokens = () => Boolean(config.data.debug?.turn_tokens)
@@ -266,6 +268,20 @@ export function createSessionRows(
     data.on("session.inbox.enqueued", input),
     data.on("session.compaction.started", (event) => {
       if (event.data.sessionID === sessionID()) appendMessage(event.data.inputID ?? event.id.replace(/^evt_/, "msg_"))
+    }),
+    data.on("session.compaction.ended", (event) => {
+      if (event.data.sessionID === sessionID())
+        toast?.show({ message: "Compacted", variant: "success", duration: 3000 })
+    }),
+    data.on("session.compaction.failed", (event) => {
+      if (event.data.sessionID === sessionID())
+        toast?.show({
+          message: event.data.error.message
+            ? `Session compaction failed: ${event.data.error.message}`
+            : "Session compaction failed",
+          variant: "error",
+          duration: 5000,
+        })
     }),
     data.on("session.instructions.updated", message),
     data.on("session.synthetic", (event) => {

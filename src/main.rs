@@ -3575,14 +3575,22 @@ async fn session_compact(
     State(store): State<Store>,
     Path(id): Path<String>,
     body: Option<Json<Value>>,
-) -> Json<Value> {
+) -> Result<Json<Value>, (axum::http::StatusCode, String)> {
     if let Some(ops) = store.ante.ops.lock().await.clone() {
         let op = Op::Compact { instructions: None };
         if let Err(err) = ops.send(ante_sdk::protocol::op_msg(op)).await {
             eprintln!("compact: send failed: {err}");
+            return Err((
+                axum::http::StatusCode::BAD_GATEWAY,
+                format!("Compaction request failed: {err}"),
+            ));
         }
     } else {
         eprintln!("compact: not connected; request dropped");
+        return Err((
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "Not connected to Ante".to_string(),
+        ));
     }
     let input_id = body
         .as_ref()
@@ -3613,7 +3621,7 @@ async fn session_compact(
         json!({ "inboxID": input_id, "sessionID": id }),
         &id,
     );
-    Json(json!({ "data": item }))
+    Ok(Json(json!({ "data": item })))
 }
 
 /// The model picker lands here (`{model:{id,providerID,variant}}`); Ante takes

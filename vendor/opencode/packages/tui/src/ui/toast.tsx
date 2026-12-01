@@ -220,3 +220,8 @@ export function useToast() {
   }
   return value
 }
+
+/** The toast context when one is mounted; rows also run in fixtures without a provider. */
+export function useToastOptional() {
+  return useContext(ctx)
+}

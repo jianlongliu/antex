@@ -1255,6 +1255,9 @@ export function Session(props: {
                 }
               : undefined,
           })
+          .then(() =>
+            toast.show({ message: "Session compaction started", variant: "info", duration: 3000 }),
+          )
           .catch((error) => toast.show({ message: errorMessage(error), variant: "error" }))
         dialog.clear()
       },

@@ -169,6 +169,7 @@ cd - && ./script/build-tui.sh
 - `data.ts`：上游新增翻页桥接（`bridgePageLimits`）与 `kept`；把 `mergeHeldRows` 接在 `kept + fetched` 上，`local` 只留 idle/compaction/流式 assistant/等待中的输入，并按 delivery 区分：`steer` 按时间插回，`queue` 留到最新页之后。
 - 测试：client **294/294**；TUI **1776 pass / 2 skip / 9 fail**，9 条全是本仓故意摘掉的 `/fork`、terminal pane、`/worktrees` 用例；Rust **94/94**。
 - PTY 探针（2026-12-01）：首页 logo、模型供应商名、右下角 `ante 0.4.1 · antex 2026-12-01` 正常。
+- `/compact` 回执（同日追加）：命令发出 toast `Session compaction started`，成功 `Compacted`，失败 `Session compaction failed: <原因>`；垫片未连接/发送失败返回 503/502。`rows.ts` 走 `useToastOptional()`，测试夹具无 `ToastProvider` 也不炸。
 
 **2026-11-02 那次升级（2.0.29 → 2.2.5，opentui 0.5.17 → 0.8.0）的实测结论**，下次照着看：
 
