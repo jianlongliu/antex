@@ -508,7 +508,7 @@ install -m 755 target/release/antex ~/.local/bin/antex
 | Item | Notes |
 | --- | --- |
 | Ante | **0.4.1** target, via `ante-sdk` **0.4.1** (published on crates.io). The startup self-check compares version series |
-| opencode client | **2.2.5**, vendored from upstream tag `v2.2.5`, built with `script/build-tui.sh`. The stock binary in `~/.opencode/bin` (2.0.18) is kept only as a fallback |
+| opencode client | **2.4.3**, vendored from upstream tag `v2.4.3`, built with `script/build-tui.sh`. The stock binary in `~/.opencode/bin` (2.0.18) is kept only as a fallback |
 | Network | Direct access is enough; the `script/*.sh` helpers only set a proxy when something actually listens on `127.0.0.1:7890` |
 
 ## 依赖
@@ -542,7 +542,7 @@ install -m 755 target/release/antex ~/.local/bin/antex
 | 项 | 说明 |
 | --- | --- |
 | Ante | 目标 **0.4.1**，经 `ante-sdk` **0.4.1**（crates.io 已发布）。启动自检比对版本系列 |
-| opencode 客户端 | **2.2.5**，来自上游 tag `v2.2.5`，用 `script/build-tui.sh` 自编。`~/.opencode/bin` 那份官方 2.0.18 只作兜底 |
+| opencode 客户端 | **2.4.3**，来自上游 tag `v2.4.3`，用 `script/build-tui.sh` 自编。`~/.opencode/bin` 那份官方 2.0.18 只作兜底 |
 | 网络 | 直连即可；`script/*.sh` 只在 `127.0.0.1:7890` 真在监听时才设代理 |
 
 ---
@@ -680,7 +680,7 @@ Ante 底层没这个概念，写多少垫片代码也变不出来。这些是从
 **The UI is up but messages go nowhere.**
 Check `/tmp/antex.log` (`$TMPDIR/antex.log` on macOS). The startup self-check line states whether `ante`
 was found and whether the version series matches, e.g.
-`自检：… → ante 0.3.5；antex 编译于 ante-sdk 0.3.5，同一版本系列`. Runtime failures — not connected,
+`自检：… → ante 0.4.1；antex 编译于 ante-sdk 0.4.1，同一版本系列`. Runtime failures — not connected,
 event stream ended, message dropped — are written there too; nothing fails silently.
 
 **The model list takes a few seconds.**
@@ -726,7 +726,7 @@ opentui 0.8.0 and 0.8.1 share identical code here.
 
 **界面在跑，发消息却没反应？**
 先看 `/tmp/antex.log`（macOS 是 `$TMPDIR/antex.log`）。启动自检那行会明说 `ante` 找没找到、版本是否同一系列，例如
-`自检：… → ante 0.3.5；antex 编译于 ante-sdk 0.3.5，同一版本系列`。运行期的「未连接 / 事件流结束 / 消息被丢弃」也写同一处，不会静默。
+`自检：… → ante 0.4.1；antex 编译于 ante-sdk 0.4.1，同一版本系列`。运行期的「未连接 / 事件流结束 / 消息被丢弃」也写同一处，不会静默。
 
 **启动后模型列表要等几秒？**
 垫片每个请求都 spawn 一个 `ante catalog`（不缓存），TUI 起来时会并发拉三个。`antex` 会给所有 Ante 子进程

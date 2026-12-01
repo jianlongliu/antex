@@ -160,6 +160,16 @@ cd - && ./script/build-tui.sh
 - **测试结果（2026-11-24 全量）**：Rust **93/93**、client **270/270**；TUI 1725 通过 / 2 skip / **12 失败**，失败名与上次记录的基线一致（resync 对话框 ×2、footer metrics、reconnect），外加本仓故意摘掉的 `/terminal`、`/fork` 用例；上次的 `art` 基线失败这次没有复现。
 - **PTY 探针（2026-11-24 实测）**：首页 logo 与 `ante 0.3.9 · antex 2026-11-24` 版本行、`/models` 的供应商名、`/connect` 的 Popular 排序（OpenAI Subscription 与 Antix 在前）、`/sh` 过滤后 share/fork/terminal/update 均不出现、一次真回合（回复渲染、额度面板、MCP 连接、token 统计）。`cli.json` 升级后没有被重写。
 
+**2026-12-01 那次升级（2.4.1 → 2.4.3，opentui 0.9.4 → 0.9.9）的实测结论**：
+
+- 4 处冲突：`client/src/solid/data.ts`、`tui/src/component/dialog-model.tsx`、`tui/src/component/dialog-integration.tsx`、`tui/src/routes/session/index.tsx`。
+- `dialog-model`：上游把模型选项收进 `modelOptions()` 并新增 `listed`；保留上游结构，只把 `category` 的 `connected()` 门去掉（antex 没有 integration，不这么做行名全匿名）。
+- `dialog-integration`：上游新增 `claude-agent` 优先级；合并时保留 `openai-subscription` / `anthropic-subscription` / `antix` 的提前位。
+- `routes/session/index.tsx`：上游把消息文本换成 `FindText`；保留 `FindText`，并在其后继续渲染 `Pending...` 角标。
+- `data.ts`：上游新增翻页桥接（`bridgePageLimits`）与 `kept`；把 `mergeHeldRows` 接在 `kept + fetched` 上，`local` 只留 idle/compaction/流式 assistant/等待中的输入，并按 delivery 区分：`steer` 按时间插回，`queue` 留到最新页之后。
+- 测试：client **294/294**；TUI **1776 pass / 2 skip / 9 fail**，9 条全是本仓故意摘掉的 `/fork`、terminal pane、`/worktrees` 用例；Rust **94/94**。
+- PTY 探针（2026-12-01）：首页 logo、模型供应商名、右下角 `ante 0.4.1 · antex 2026-12-01` 正常。
+
 **2026-11-02 那次升级（2.0.29 → 2.2.5，opentui 0.5.17 → 0.8.0）的实测结论**，下次照着看：
 
 - 4 个文件冲突（`builtins.ts`、`dialog-model.tsx`、`client/solid/data.ts`、`cli/package.json`），其余 7 处补丁自动重合。冲突的共同形态是**上游在同几行加了新能力**（`SidebarLimit`、`newDesigns()` 分支、重读保护），解的时候取上游新字段、只留我们那句判断。
