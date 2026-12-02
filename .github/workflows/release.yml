@@ -45,11 +45,18 @@ jobs:
           }
 
       # 手动触发时 tag 还不存在，而 PKGBUILD 的 source 就指向这个 tag，先补上。
+      # tag 已存在（例如这次通过 workflow_dispatch 复用已推的 tag）时直接跳过，
+      # 免得把同名 tag 指到 master 上。
       - name: 手动触发时补打 tag
         if: github.event_name == 'workflow_dispatch'
         run: |
-          git tag "${{ steps.ver.outputs.tag }}" 2>/dev/null || true
-          git push origin "${{ steps.ver.outputs.tag }}"
+          git fetch --tags --force origin
+          if git rev-parse -q --verify "refs/tags/${{ steps.ver.outputs.tag }}" >/dev/null; then
+            echo "tag ${{ steps.ver.outputs.tag }} 已存在，跳过"
+          else
+            git tag "${{ steps.ver.outputs.tag }}"
+            git push origin "${{ steps.ver.outputs.tag }}"
+          fi
 
       # runner 的根盘只有 ~14GB，而这一步要装 base-devel + rust + bun，
       # 再用 bun 拉 1797 个包（含所有平台的二进制，共约 10GB）。2026-11-04
@@ -92,7 +99,10 @@ jobs:
   # runner 是 arm64 的，所以产物是给 Apple Silicon 的（Mac mini 就是这种）。
   macos:
     needs: ci
-    runs-on: macos-latest
+    # 钉在 15 的 arm64 镜像：`macos-latest` 已迁到 macOS 26 arm64，2026-12-02
+    # 连续两次在它上面排队 15 分钟没拿到 runner 就被取消；macos-15 同为 arm64，
+    # 且不跟着 latest 的迁移漂。升级前确认产物仍是 arm64。
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
