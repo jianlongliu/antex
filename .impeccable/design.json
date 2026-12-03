@@ -1,0 +1,401 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-03T10:18:20+08:00",
+  "title": "Design System: antex",
+  "extensions": {
+    "colorMeta": {
+      "paper": {
+        "role": "neutral",
+        "displayName": "Cool Paper",
+        "canonical": "#eef0ea",
+        "tonalRamp": [
+          "#262a25",
+          "#444943",
+          "#636862",
+          "#838882",
+          "#a3a8a1",
+          "#c4c9c2",
+          "#d9dcd5",
+          "#eef0ea"
+        ]
+      },
+      "paper-soft": {
+        "role": "neutral",
+        "displayName": "Paper Soft",
+        "canonical": "#e5e7e0",
+        "tonalRamp": [
+          "#22251f",
+          "#3d413a",
+          "#595d55",
+          "#767a72",
+          "#93978f",
+          "#b1b5ad",
+          "#cbcfc7",
+          "#e5e7e0"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel White",
+        "canonical": "#fafbf7",
+        "tonalRamp": [
+          "#2a2c28",
+          "#474a45",
+          "#666963",
+          "#858882",
+          "#a5a8a2",
+          "#c6c9c3",
+          "#e0e3dd",
+          "#fafbf7"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#16181a",
+        "tonalRamp": [
+          "#16181a",
+          "#2b2e30",
+          "#414548",
+          "#585c5f",
+          "#707478",
+          "#898d91",
+          "#a3a7ab",
+          "#bec2c6"
+        ]
+      },
+      "ink-soft": {
+        "role": "neutral",
+        "displayName": "Ink Soft",
+        "canonical": "#3a3d3f",
+        "tonalRamp": [
+          "#191b1c",
+          "#2d3032",
+          "#434648",
+          "#5a5d60",
+          "#737679",
+          "#8c8f93",
+          "#a7aaad",
+          "#c2c5c8"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted Station Grey",
+        "canonical": "#62676a",
+        "tonalRamp": [
+          "#1b1d1e",
+          "#2e3132",
+          "#434748",
+          "#5a5e60",
+          "#73777a",
+          "#8d9194",
+          "#a8acaf",
+          "#c4c8cb"
+        ]
+      },
+      "a-line-blue": {
+        "role": "primary",
+        "displayName": "A-Line Blue",
+        "canonical": "#1f4e9c",
+        "tonalRamp": [
+          "#0a1b38",
+          "#102b57",
+          "#173d77",
+          "#1f4e9c",
+          "#3568b8",
+          "#5a88cf",
+          "#8aafe1",
+          "#c0d3f0"
+        ]
+      },
+      "a-line-blue-dark": {
+        "role": "primary",
+        "displayName": "A-Line Blue Dark",
+        "canonical": "#163a75",
+        "tonalRamp": [
+          "#07142a",
+          "#0b2145",
+          "#102f5e",
+          "#163a75",
+          "#245097",
+          "#3d70b8",
+          "#6f9bd2",
+          "#b3c9e9"
+        ]
+      },
+      "b-line-red": {
+        "role": "secondary",
+        "displayName": "B-Line Red",
+        "canonical": "#b23a2b",
+        "tonalRamp": [
+          "#3a0f0a",
+          "#5d1a12",
+          "#82261b",
+          "#b23a2b",
+          "#cc5a4c",
+          "#dd8176",
+          "#eaa9a2",
+          "#f5d2ce"
+        ]
+      },
+      "b-line-red-dark": {
+        "role": "secondary",
+        "displayName": "B-Line Red Dark",
+        "canonical": "#8f2e24",
+        "tonalRamp": [
+          "#2d0a07",
+          "#4a1510",
+          "#672019",
+          "#8f2e24",
+          "#ad4639",
+          "#c96e63",
+          "#dda49d",
+          "#f0d0cc"
+        ]
+      },
+      "safety-yellow": {
+        "role": "tertiary",
+        "displayName": "Safety Yellow",
+        "canonical": "#e9b949",
+        "tonalRamp": [
+          "#3a2a0a",
+          "#5e4611",
+          "#83631a",
+          "#a98223",
+          "#c9a03a",
+          "#e9b949",
+          "#f2d07f",
+          "#f9e8bf"
+        ]
+      },
+      "stage-ink": {
+        "role": "neutral",
+        "displayName": "Stage Ink",
+        "canonical": "#111318",
+        "tonalRamp": [
+          "#111318",
+          "#1a1e24",
+          "#252a31",
+          "#323840",
+          "#424a54",
+          "#59626e",
+          "#7b8491",
+          "#aab2bd"
+        ]
+      },
+      "stage-line": {
+        "role": "neutral",
+        "displayName": "Stage Line",
+        "canonical": "#3b4239",
+        "tonalRamp": [
+          "#101210",
+          "#1c1f1c",
+          "#292d29",
+          "#3b4239",
+          "#555d52",
+          "#747c70",
+          "#9aa193",
+          "#c7ccbf"
+        ]
+      },
+      "stage-muted": {
+        "role": "neutral",
+        "displayName": "Stage Muted",
+        "canonical": "#9aa395",
+        "tonalRamp": [
+          "#1a1d1a",
+          "#2b302b",
+          "#414741",
+          "#5b625a",
+          "#767e74",
+          "#9aa395",
+          "#bcc4b7",
+          "#e0e6dc"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Landing hero only; Chinese and English variants."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section and showcase titles."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Route stops, doc rows, exhibit names."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Landing prose and docs reading column."
+      },
+      "label": {
+        "displayName": "Label / Mono",
+        "purpose": "Line codes, commands, versions, and measurements."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "rail-draw",
+        "value": "1.15s cubic-bezier(0.22, 0.61, 0.36, 1)",
+        "purpose": "The one page-load moment: the A and B lines draw into the interchange."
+      },
+      {
+        "name": "station-in",
+        "value": "0.35s ease-out 0.75s",
+        "purpose": "Station dots appear after their rail lands."
+      },
+      {
+        "name": "state-ease",
+        "value": "0.16s ease",
+        "purpose": "Hover and focus feedback on controls and links."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "620px"
+      },
+      {
+        "name": "md",
+        "value": "860px"
+      },
+      {
+        "name": "lg",
+        "value": "1120px"
+      },
+      {
+        "name": "max",
+        "value": "1440px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The install or copy action in A-Line Blue.",
+      "html": "<button class=\"ds-btn-primary\">复制安装命令</button>",
+      "css": ".ds-btn-primary { display:inline-flex; align-items:center; justify-content:center; min-height:2.8rem; padding:0.65rem 1.05rem; border:1.5px solid #1f4e9c; border-radius:0; background:#1f4e9c; color:#fff; font-family:'Overpass','Noto Sans SC',sans-serif; font-size:0.78rem; letter-spacing:0.02em; cursor:pointer; transition:background-color .16s ease,border-color .16s ease,color .16s ease; } .ds-btn-primary:hover { background:#163a75; border-color:#163a75; color:#fff; } .ds-btn-primary:focus-visible { outline:2.5px solid #1f4e9c; outline-offset:3px; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Secondary action with an A-Line Blue rule.",
+      "html": "<a class=\"ds-btn-ghost\" href=\"#\">阅读文档</a>",
+      "css": ".ds-btn-ghost { display:inline-flex; align-items:center; justify-content:center; min-height:2.8rem; padding:0.65rem 1.05rem; border:1.5px solid #1f4e9c; border-radius:0; background:transparent; color:#1f4e9c; font-family:'Overpass','Noto Sans SC',sans-serif; font-size:0.78rem; letter-spacing:0.02em; text-decoration:none; transition:background-color .16s ease,color .16s ease; } .ds-btn-ghost:hover { background:#1f4e9c; color:#fff; } .ds-btn-ghost:focus-visible { outline:2.5px solid #1f4e9c; outline-offset:3px; }"
+    },
+    {
+      "name": "Platform Tabs",
+      "kind": "chip",
+      "refersTo": "platform-tab",
+      "description": "Square platform selector; the active tab is Ink on Paper.",
+      "html": "<div class=\"ds-tabs\"><button class=\"ds-tab is-active\">Arch Linux</button><button class=\"ds-tab\">macOS arm64</button></div>",
+      "css": ".ds-tabs { display:flex; flex-wrap:wrap; gap:0.45rem; } .ds-tab { border:1.5px solid #16181a; border-radius:0; padding:0.38rem 0.65rem; background:transparent; color:#16181a; font-family:'Overpass Mono',ui-monospace,monospace; font-size:0.72rem; cursor:pointer; } .ds-tab.is-active { background:#16181a; color:#eef0ea; } .ds-tab:hover { color:#1f4e9c; } .ds-tab.is-active:hover { color:#eef0ea; } .ds-tab:focus-visible { outline:2.5px solid #1f4e9c; outline-offset:3px; }"
+    },
+    {
+      "name": "Command Block",
+      "kind": "custom",
+      "refersTo": "command-block",
+      "description": "The install command with an attached copy control.",
+      "html": "<div class=\"ds-command\"><code>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code><button class=\"ds-copy\">复制</button></div>",
+      "css": ".ds-command { display:flex; align-items:stretch; border:1.5px solid #16181a; border-radius:0; background:#e5e7e0; min-width:0; } .ds-command code { flex:1 1 auto; min-width:0; padding:0.7rem 0.8rem; font-family:'Overpass Mono',ui-monospace,monospace; font-size:0.72rem; line-height:1.4; color:#16181a; white-space:nowrap; overflow-x:auto; } .ds-copy { flex:0 0 auto; border:0; border-left:1.5px solid #16181a; border-radius:0; background:transparent; padding:0 0.9rem; color:#16181a; font-family:'Overpass Mono',ui-monospace,monospace; font-size:0.72rem; cursor:pointer; } .ds-copy:hover { background:#16181a; color:#eef0ea; } .ds-copy:focus-visible { outline:2.5px solid #1f4e9c; outline-offset:-2px; }"
+    },
+    {
+      "name": "Route Badge",
+      "kind": "chip",
+      "refersTo": "route-badge",
+      "description": "A two-line route label with a colored segment.",
+      "html": "<span class=\"ds-route\"><i></i>A 线 · Ante 后端</span>",
+      "css": ".ds-route { display:inline-flex; align-items:center; gap:0.55rem; border:1.5px solid #16181a; border-radius:0; padding:0.38rem 0.65rem; font-family:'Overpass Mono',ui-monospace,monospace; font-size:0.8rem; color:#16181a; } .ds-route i { width:1.25rem; height:0.34rem; display:inline-block; background:#1f4e9c; }"
+    },
+    {
+      "name": "Map Station",
+      "kind": "custom",
+      "description": "The signpost pattern: a station dot and a mono label on the paper map.",
+      "html": "<a class=\"ds-station\" href=\"#\"><span class=\"ds-station-dot\"></span><span><b>ANTEX</b><small>换乘 · v2 协议垫片</small></span></a>",
+      "css": ".ds-station { display:inline-flex; align-items:center; gap:0.6rem; color:#16181a; text-decoration:none; font-family:'Overpass Mono',ui-monospace,monospace; } .ds-station-dot { width:1.35rem; height:1.35rem; border:3px solid #16181a; border-radius:50%; background:#fafbf7; box-shadow:inset 0 0 0 0.35rem #16181a; } .ds-station b { display:block; font-family:'Overpass','Noto Sans SC',sans-serif; font-size:0.95rem; } .ds-station small { display:block; margin-top:0.15rem; color:#62676a; font-size:0.72rem; } .ds-station:hover .ds-station-dot { background:#e9b949; } .ds-station:focus-visible { outline:2.5px solid #1f4e9c; outline-offset:3px; }"
+    },
+    {
+      "name": "Docs Sidebar Link",
+      "kind": "nav",
+      "description": "A station-dot chapter link in the documentation frame.",
+      "html": "<a class=\"ds-doc-link is-active\" href=\"#\">实现与验收</a>",
+      "css": ".ds-doc-link { position:relative; display:block; padding:0.28rem 0 0.28rem 1.15rem; color:#16181a; font-family:'Overpass','Noto Sans SC',sans-serif; font-size:0.92rem; text-decoration:none; } .ds-doc-link::before { content:''; position:absolute; left:0.1rem; top:0.72rem; width:0.5rem; height:0.5rem; border:2px solid #16181a; border-radius:50%; background:#eef0ea; } .ds-doc-link.is-active { color:#1f4e9c; font-weight:700; } .ds-doc-link.is-active::before { background:#b23a2b; border-color:#b23a2b; } .ds-doc-link:hover { color:#1f4e9c; } .ds-doc-link:focus-visible { outline:2.5px solid #1f4e9c; outline-offset:3px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Transit Interchange",
+    "overview": "antex is a shim between two systems that each have their own life. The site treats that relationship as a city transit map: Ante is the blue A line, OpenTUI is the red B line, and antex is the interchange where the protocol changes trains. The landing page is a printed wayfinding sheet, not a terminal window: cool paper, square signage, hairline routes, and the real interface presented as an exhibit. The landing is Persuade; the docs are Read. The docs keep the same world in the frame while the reading column stays calm. The showcase is a dark display case inside the paper station.",
+    "keyCharacteristics": [
+      "Two colored lines and one interchange, carried through landing, map, mobile route, and docs sidebar.",
+      "Square printed signage: 0 radius, 1.5–2px rules, no floating cards.",
+      "Overpass and Overpass Mono: a highway-signage voice for text, mono only for codes and measurements.",
+      "A real TUI render, not a mockup, framed as an exhibit with numbered callouts.",
+      "Flat, border-led depth; the map grid is the only texture because it is a map."
+    ],
+    "rules": [
+      {
+        "name": "The Two-Line Rule",
+        "body": "Ante is always the blue A line; OpenTUI is always the red B line; antex is the interchange. Never swap the station colors.",
+        "section": "colors"
+      },
+      {
+        "name": "The Signal-Only Rule",
+        "body": "Red and yellow mark route identity, active state, or status. They are not decorative washes.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mono-for-Data Rule",
+        "body": "Mono is for line codes, commands, versions, and measurements. Headlines, body, and action buttons use Overpass.",
+        "section": "typography"
+      },
+      {
+        "name": "The No-Kicker Rule",
+        "body": "Headings stand alone. There is no eyebrow or kicker label above a heading; the heading carries its own weight.",
+        "section": "typography"
+      },
+      {
+        "name": "The Reading-Column Rule",
+        "body": "Docs body is 16px at roughly a 48rem measure. The world owns the frame, sidebar, and code treatment; the reading column stays calm.",
+        "section": "layout"
+      },
+      {
+        "name": "The Flat-By-Default Rule",
+        "body": "Surfaces sit on the paper; they do not float above it. If a shadow is tempting, use a rule or a tonal step instead.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Square-Signage Rule",
+        "body": "If a surface needs a corner radius to feel finished, it is not a transit sign.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "Do keep Ante on the blue A line and OpenTUI on the red B line; put antex at the interchange.",
+      "Do keep the page on Cool Paper (#eef0ea) and use Panel White only for inset surfaces.",
+      "Do use Overpass for headlines, body, and actions; use Overpass Mono only for codes, commands, versions, and measurements.",
+      "Do present the real TUI render from script/shot-home.py in the showcase, with the version and cell size visible.",
+      "Do keep docs body at 16px and the reading column at 48rem; let the transit frame carry the identity.",
+      "Do use square 0-radius surfaces, 1.5–2px rules, and the station-dot circle as the only recurring circular form.",
+      "Do keep text contrast at 4.5:1 or better, including muted metadata.",
+      "Do label rendered or treated imagery honestly: the showcase states the render command and that the background/footer are real."
+    ],
+    "donts": [
+      "Don't use a dark terminal hero, neon green, glow, glass, or a full-page terminal costume; the stage is an inset, not the site.",
+      "Don't use warm cream + high-contrast serif + terracotta; the paper is cool and the type is a signage sans.",
+      "Don't use rounded SaaS cards, nested cards, gradient washes, or soft-shadowed floats.",
+      "Don't put an eyebrow or kicker above a heading.",
+      "Don't use mono for headlines, body, or action buttons.",
+      "Don't swap the map station colors or put OpenTUI on the Ante line.",
+      "Don't fabricate screenshots, benchmarks, testimonials, or platform support; the screenshot is a real run and the docs are the source of truth.",
+      "Don't fork the docs text into hand-maintained HTML; mdBook renders docs/*.md at build time."
+    ]
+  }
+}

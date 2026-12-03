@@ -1,0 +1,49 @@
+# 站点与文档：每次 push / PR 构建，master 上部署到 GitHub Pages。
+#
+# 首次使用时，仓库 Settings → Pages → Build and deployment → Source 选
+# 「GitHub Actions」；否则 deploy 步骤会因为没有 Pages 站点而失败。
+name: website
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # mdBook 只用来渲染 docs/*.md；落地页是纯静态文件。
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook
+
+      - run: ./website/build.sh
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: website/build
+
+  deploy:
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

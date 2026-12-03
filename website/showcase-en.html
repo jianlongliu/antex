@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interface showcase — antex</title>
+  <meta name="description" content="The real antex TUI: home wordmark, composer, model line, keybindings, and footer version, rendered from a real run.">
+  <meta name="theme-color" content="#f4f3ee">
+  <meta property="og:title" content="Interface showcase — antex">
+  <meta property="og:description" content="Not a mockup: a PTY run of the real antex, replayed and rendered to PNG.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="zh-CN" href="showcase.html">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="showcase.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="en.html" aria-label="antex home">
+        <b>ANTEX</b><span>ANTE + OPENTUI</span>
+      </a>
+      <nav class="site-nav" aria-label="Site">
+        <a href="en.html#overview">Overview</a>
+        <a href="en.html#features">Features</a>
+        <a href="showcase-en.html" aria-current="page">Interface</a>
+        <a href="en.html#install">Install</a>
+        <a href="docs/">Docs</a>
+        <a href="https://github.com/jianlongliu/antex">Source</a>
+        <a class="lang" href="showcase.html" lang="zh-CN" hreflang="zh-CN">中文</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="showcase-hero wrap" aria-labelledby="showcase-title">
+      <div class="showcase-head">
+        <div>
+          <h1 id="showcase-title">Real interface,<br>not a mockup.</h1>
+        </div>
+        <div>
+          <p class="lede">This image was rendered by <code>script/shot-home.py</code> from a real <b>antex</b> run: the terminal background is solid, the model line and footer are real. No mock data, no hand-drawn placeholder.</p>
+          <div class="hero-actions">
+            <a class="btn primary" href="en.html#install">Install antex</a>
+            <a class="btn ghost" href="docs/">Read the technical docs</a>
+          </div>
+        </div>
+      </div>
+
+      <figure class="stage" aria-labelledby="stage-title">
+        <div class="stage-head"><span><b id="stage-title">Station 01 · home</b></span><span>real run · 120 × 34 cells</span></div>
+        <div class="shot-wrap">
+          <a class="shot-link" href="assets/home.png" target="_blank" rel="noopener" title="Open the original screenshot">
+            <img src="assets/home.png" alt="Real antex screenshot: ANTEX wordmark, Ask anything composer, Auto · DeepSeek model line, shift+tab and ctrl+p keybindings, and footer versions">
+          </a>
+          <span class="callout c1" aria-hidden="true">1</span>
+          <span class="callout c2" aria-hidden="true">2</span>
+          <span class="callout c3" aria-hidden="true">3</span>
+          <span class="callout c4" aria-hidden="true">4</span>
+        </div>
+        <figcaption class="stage-foot"><span>Figure 01 / 2026.12.02</span><a href="assets/home.png" target="_blank" rel="noopener">Open original →</a></figcaption>
+      </figure>
+
+      <div class="exhibit-legend">
+        <article class="exhibit-item">
+          <span class="num">01</span>
+          <p class="exhibit-name">Home wordmark</p>
+          <p>ANTEX is compiled into the client; the shim cannot feed it, so this one lives in source.</p>
+        </article>
+        <article class="exhibit-item">
+          <span class="num">02</span>
+          <p class="exhibit-name">Composer and model line</p>
+          <p>Ask anything… and Auto · DeepSeek… come from this run; the model and effort come from Ante.</p>
+        </article>
+        <article class="exhibit-item">
+          <span class="num">03</span>
+          <p class="exhibit-name">Keybindings</p>
+          <p>shift+tab agents and ctrl+p commands are OpenTUI's default keys, not a web invention.</p>
+        </article>
+        <article class="exhibit-item">
+          <span class="num">04</span>
+          <p class="exhibit-name">Footer versions</p>
+          <p>ante 0.4.1 · antex 2026-12-02: the backend and shim versions, not the client's.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="provenance" aria-labelledby="provenance-title">
+      <div class="wrap provenance-grid">
+        <div>
+          <h2 id="provenance-title">Rendered, not illustrated.</h2>
+          <p>The script starts the real antex in a PTY, replays the terminal output into a screen, then renders that screen to PNG with ImageMagick's Pango renderer. No simulated replies and no hand-written placeholder; the capture changes with the actual version.</p>
+          <p class="note">Needs <code>uv</code>, <code>pyte</code>, and ImageMagick. Font and terminal colours come from the current environment.</p>
+        </div>
+        <div>
+          <div class="render-command"><code>uv run --with pyte script/shot-home.py \
+  --cmd /usr/bin/antex \
+  --out website/assets/home.png \
+  --wait 12</code></div>
+          <p class="render-caption">Script: <a href="https://github.com/jianlongliu/antex/blob/master/script/shot-home.py">script/shot-home.py</a> · image: <a href="assets/home.png">assets/home.png</a></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="continue" aria-labelledby="continue-title">
+      <div class="wrap continue-grid">
+        <div>
+          <h2 id="continue-title">Behind the interface is a protocol.</h2>
+          <p class="note">The technical docs are currently in Chinese; the landing page and install notes are bilingual.</p>
+        </div>
+        <div>
+          <div class="docs-list">
+            <a class="doc-row" href="docs/implementation.html">
+              <span class="line">01</span>
+              <span><h3>Implementation and acceptance</h3><p>Event order, approvals, questions, transcript replay, test switches.</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/pitfalls.html">
+              <span class="line">02</span>
+              <span><h3>Pitfalls and protocol rules</h3><p>v2 API conventions, event names, critical traps, Herdr integration.</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/client-patches.html">
+              <span class="line">03</span>
+              <span><h3>Client patches</h3><p>Home logo, language, removed entries, patch list, upstream sync.</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="en.html#install">
+              <span class="line">→</span>
+              <span><h3>Install antex</h3><p>Automatic latest stable; install Ante first.</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand"><b>ANTEX</b>Interface, theme, and keybindings from OpenTUI; every byte of data from Ante.<br>MIT · no analytics · no tracking · 2026.12</div>
+      <div class="footer-links">
+        <a href="https://github.com/jianlongliu/antex">GitHub</a>
+        <a href="https://github.com/jianlongliu/antex/releases">Releases</a>
+        <a href="https://github.com/jianlongliu/antex/blob/master/LICENSE">License</a>
+        <a href="en.html">Home</a>
+        <a href="showcase.html" hreflang="zh-CN">中文</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

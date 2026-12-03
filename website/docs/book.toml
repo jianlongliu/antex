@@ -1,0 +1,14 @@
+[book]
+title = "antex 技术文档"
+authors = ["Jianlong Liu"]
+language = "zh-CN"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "light"
+additional-css = ["theme/antex.css"]
+git-repository-url = "https://github.com/jianlongliu/antex"

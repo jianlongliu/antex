@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>antex — two lines, one interchange</title>
+  <meta name="description" content="antex lets opencode's TUI drive Ante: one Rust shim implements opencode's v2 server protocol, the interface comes from OpenTUI, and every byte of data comes from Ante.">
+  <meta name="theme-color" content="#f4f3ee">
+  <meta property="og:title" content="antex — two lines, one interchange">
+  <meta property="og:description" content="opencode's interface, wired to Ante's backend. Ante stays unvendored and upgrades on its own.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="zh-CN" href="index.html">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="en.html" aria-label="antex home">
+        <b>ANTEX</b><span>ANTE + OPENTUI</span>
+      </a>
+      <nav class="site-nav" aria-label="Site">
+        <a href="#overview">Overview</a>
+        <a href="#features">Features</a>
+        <a href="showcase-en.html">Interface</a>
+        <a href="#install">Install</a>
+        <a href="docs/">Docs</a>
+        <a href="https://github.com/jianlongliu/antex">Source</a>
+        <a class="lang" href="index.html" lang="zh-CN" hreflang="zh-CN">中文</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>Two lines.<br>One interchange.</h1>
+        <p class="lede"><b>opencode's interface, wired to Ante's backend.</b> antex is the interchange between them: one Rust shim speaks opencode's v2 server protocol while every message, tool call, and token comes from Ante. Ante stays unvendored and upgrades on its own.</p>
+        <div class="routes" aria-label="Two lines">
+          <span class="route a"><i aria-hidden="true"></i>A line · Ante backend</span>
+          <span class="route b"><i aria-hidden="true"></i>B line · OpenTUI interface</span>
+        </div>
+        <div class="hero-actions">
+          <button class="btn primary" type="button" data-copy-first>Copy install command</button>
+          <a class="btn ghost" href="docs/">Read the docs</a>
+        </div>
+        <p class="note">Arch Linux x86_64 · macOS Apple Silicon · Ante required · MIT</p>
+      </div>
+
+      <div class="map-panel">
+        <div class="map-head"><span><b>Line map</b> · architecture</span><span>Figure 01 / 2026.12</span></div>
+        <div class="map-canvas">
+          <svg viewBox="0 0 760 470" role="group" aria-labelledby="map-title map-desc" preserveAspectRatio="xMidYMid meet">
+            <title id="map-title">Ante and OpenTUI meet at the antex interchange</title>
+            <desc id="map-desc">The blue A line is the Ante backend, the red B line is the OpenTUI interface, and they meet at the antex interchange. antex is the protocol shim in the middle.</desc>
+            <defs>
+              <pattern id="transit-grid" width="38" height="38" patternUnits="userSpaceOnUse">
+                <path class="map-grid" d="M38 0H0V38"/>
+              </pattern>
+            </defs>
+            <rect width="760" height="470" fill="url(#transit-grid)"/>
+            <path class="rail-a" d="M-20 250 C 120 250, 150 250, 250 250 S 390 250, 430 250 S 560 250, 780 250"/>
+            <path class="rail-b" d="M470 -20 C 470 90, 470 120, 470 200 S 470 330, 470 490"/>
+
+            <a class="map-station" href="#overview" aria-label="Ante backend">
+              <circle class="station-dot" cx="150" cy="250" r="10"/>
+              <circle class="station-core" cx="150" cy="250" r="3"/>
+            </a>
+            <a class="map-station" href="#install" aria-label="ANTEX interchange">
+              <circle class="station-dot" cx="470" cy="250" r="19"/>
+              <circle class="station-core" cx="470" cy="250" r="7"/>
+            </a>
+            <a class="map-station" href="#features" aria-label="Ante tool execution">
+              <circle class="station-dot" cx="680" cy="250" r="10"/>
+              <circle class="station-core" cx="680" cy="250" r="3"/>
+            </a>
+            <a class="map-station" href="showcase-en.html" aria-label="OpenTUI session view">
+              <circle class="station-dot" cx="470" cy="88" r="10"/>
+              <circle class="station-core" cx="470" cy="88" r="3"/>
+            </a>
+            <a class="map-station" href="#features" aria-label="OpenTUI tools and approvals">
+              <circle class="station-dot" cx="470" cy="400" r="10"/>
+              <circle class="station-core" cx="470" cy="400" r="3"/>
+            </a>
+
+            <text class="map-label" x="150" y="222" text-anchor="middle">Ante</text>
+            <text class="map-sub" x="150" y="281" text-anchor="middle">agent runtime</text>
+            <text class="map-label" x="500" y="239">ANTEX interchange</text>
+            <text class="map-sub" x="500" y="279">v2 shim · Rust</text>
+            <text class="map-label" x="680" y="222" text-anchor="middle">Ante</text>
+            <text class="map-sub" x="680" y="281" text-anchor="middle">tool execution</text>
+            <text class="map-label" x="490" y="64">OpenTUI</text>
+            <text class="map-sub" x="490" y="112">session view / composer</text>
+            <text class="map-sub" x="66" y="236">A line · backend</text>
+            <text class="map-sub" x="486" y="340">B line · interface</text>
+            <text class="map-label" x="490" y="390">OpenTUI</text>
+            <text class="map-sub" x="490" y="415">tools / approvals</text>
+          </svg>
+        </div>
+        <div class="mobile-route" aria-label="The Ante to OpenTUI interchange">
+          <div class="mr-stop"><span class="mr-dot a" aria-hidden="true"></span><span><b>Ante</b><em>backend · agent runtime</em></span></div>
+          <div class="mr-stop"><span class="mr-dot x" aria-hidden="true"></span><span><b>antex</b><em>interchange · v2 protocol shim</em></span></div>
+          <div class="mr-stop"><span class="mr-dot b" aria-hidden="true"></span><span><b>OpenTUI</b><em>interface · session view and composer</em></span></div>
+        </div>
+        <div class="map-legend"><span><i class="a" aria-hidden="true"></i>A line · Ante</span><span><i class="b" aria-hidden="true"></i>B line · OpenTUI</span><span>Interchange = protocol shim</span><a class="map-showcase" href="showcase-en.html">Real interface →</a></div>
+      </div>
+    </section>
+
+    <section class="install-strip" aria-labelledby="strip-title">
+      <div class="wrap install-strip-inner">
+        <div class="install-label" id="strip-title"><b>Next departure · latest stable, automatic</b></div>
+        <div class="command-block">
+          <div class="command">
+            <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
+            <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
+          </div>
+        </div>
+        <a class="btn" href="#install">Full steps</a>
+      </div>
+    </section>
+
+    <section class="section" id="overview" aria-labelledby="overview-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="overview-title">Why an interchange, not a fork.</h2>
+          <p>Ante owns the backend, OpenTUI owns the interface; antex swallows neither. It only performs the protocol interchange in the middle. Both ends upgrade independently; the protocol is the only coupling.</p>
+        </div>
+        <div class="route-line">
+          <article class="stop">
+            <span class="tag">A line · backend</span>
+            <h3>Ante</h3>
+            <p>Model routing, tool execution, and session state live in the Ante you installed. antex does not bundle or modify it.</p>
+          </article>
+          <article class="stop">
+            <span class="tag">Interchange · shim</span>
+            <h3>antex</h3>
+            <p>One Rust binary implements opencode's v2 server protocol; events, approvals, questions, and session lists pass through it.</p>
+          </article>
+          <article class="stop">
+            <span class="tag">B line · interface</span>
+            <h3>OpenTUI</h3>
+            <p>opencode's own TUI owns the session view, composer, tool blocks, and keybindings you see.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="features-title">Everything you see is real Ante data.</h2>
+          <p>No simulated replies and no placeholder events. These paths have run on a real machine; unfinished and abandoned entries are not dressed up here.</p>
+        </div>
+        <div>
+          <div class="board" role="table" aria-label="Features and verification status">
+            <div class="sr-only" role="row">
+              <div role="columnheader">Feature</div>
+              <div role="columnheader">Description</div>
+              <div role="columnheader">Status</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Streaming text</div>
+              <div class="desc" role="cell">Assistant replies arrive token by token; reasoning is shown separately as <code>+ Thought</code>.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Tool calls</div>
+              <div class="desc" role="cell">Bash, Read, Write, Glob, Grep, WebFetch, WebSearch, Agent, and AskUser render in the client's own cells.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Approvals</div>
+              <div class="desc" role="cell">When Ante pauses, the TUI shows <code>Permission required</code>; approving it lets Ante continue.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Question forms</div>
+              <div class="desc" role="cell">AskUser options land in the client form; the answer returns to Ante as the next user message.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Session list and resume</div>
+              <div class="desc" role="cell">Reads <code>~/.ante/sessions</code>; opening history replays it from <code>events.jsonl</code>.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Queue and steer</div>
+              <div class="desc" role="cell">Queue while a turn runs; <code>ctrl+s</code> steers the queued message into the current turn.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Quota panel</div>
+              <div class="desc" role="cell">The sidebar Quota panel uses the <code>antex.quota</code> RPC and refreshes every 60 seconds.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Telemetry off</div>
+              <div class="desc" role="cell">serve / catalog / auth / usage / version probe force <code>ANTE_TELEMETRY=off</code>.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+          </div>
+          <p class="board-note">Status only records what has been verified. Verification methods and unfinished entries live in the README's Todo and Abandoned sections.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install" aria-labelledby="install-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="install-title">Pick a station and connect the line.</h2>
+          <p>Install Ante first; antex only ships the shim and client. The script detects the platform, reads the latest stable release from GitHub, and verifies SHA256SUMS.</p>
+        </div>
+        <div>
+          <div class="install-panel">
+            <p class="install-lead"><b>One-line install</b> · latest stable, never a prerelease.</p>
+            <div class="command">
+              <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
+              <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
+            </div>
+            <p class="hint">The script source is <a href="https://github.com/jianlongliu/antex/blob/master/script/install.sh">script/install.sh</a>; read it before running. If GitHub rate-limits you, download manually from <a href="https://github.com/jianlongliu/antex/releases">Releases</a>.</p>
+            <details class="manual">
+              <summary>Manual install / specific version</summary>
+              <div class="platform-block" data-command-set="install">
+                <div class="platforms" role="group" aria-label="Install platform">
+                  <button class="platform" type="button" data-platform="arch" aria-pressed="true">Arch Linux</button>
+                  <button class="platform" type="button" data-platform="macos" aria-pressed="false">macOS arm64</button>
+                </div>
+                <div class="command">
+                  <code data-command>pkexec pacman -U antex-&lt;version&gt;-1-x86_64.pkg.tar.zst</code>
+                  <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
+                </div>
+              </div>
+              <p class="hint">Replace <code>&lt;version&gt;</code> with the release you want. Arch installs to <code>/usr/bin</code> with <code>antex</code>, <code>antex-tui</code>, and <code>opencode2</code>; macOS puts them in <code>~/.local/bin</code>, which is not on <code>PATH</code> by default.</p>
+            </details>
+            <p class="req"><b>Requires:</b> an installed <a href="https://github.com/AntigmaLabs/ante">Ante</a> backend (source and install notes on GitHub); Arch Linux x86_64 or macOS Apple Silicon. Other platforms are untested.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="docs" aria-labelledby="docs-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="docs-title">Three lines, deeper.</h2>
+          <p>The technical docs are currently in Chinese; the landing page and install notes are bilingual. The source stays in <code>docs/</code>; the site only renders it.</p>
+        </div>
+        <div>
+          <div class="docs-list">
+            <a class="doc-row" href="docs/implementation.html">
+              <span class="line">01</span>
+              <span><h3>Implementation and acceptance</h3><p>Event order, approvals, questions, transcript replay, test switches.</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/pitfalls.html">
+              <span class="line">02</span>
+              <span><h3>Pitfalls and protocol rules</h3><p>v2 API conventions, event names, critical traps, Herdr integration.</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/client-patches.html">
+              <span class="line">03</span>
+              <span><h3>Client patches and upstream edits</h3><p>Home logo, language, removed entries, patch list, upstream sync.</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+          </div>
+          <p class="board-note">Docs are generated from <code>docs/*.md</code> by mdBook; the site does not maintain a second copy of the text.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand"><b>ANTEX</b>Interface, theme, and keybindings from OpenTUI; every byte of data from Ante.<br>MIT · no analytics · no tracking · 2026.12</div>
+      <div class="footer-links">
+        <a href="https://github.com/jianlongliu/antex">GitHub</a>
+        <a href="https://github.com/jianlongliu/antex/releases">Releases</a>
+        <a href="https://github.com/jianlongliu/antex/blob/master/LICENSE">License</a>
+        <a href="docs/">Docs</a>
+        <a href="index.html" hreflang="zh-CN">中文</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
+</html>

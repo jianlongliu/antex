@@ -14,6 +14,8 @@ Interface, theme and keybindings come from OpenTUI; every byte of data comes fro
 [![rustc](https://img.shields.io/badge/rustc-1.99.1%20%C2%B7%20edition%202024-dea584)](#dependencies--依赖)
 [![client](https://img.shields.io/badge/opencode-2.2.5-111827)](#dependencies--依赖)
 
+**Web:** [jianlongliu.github.io/antex](https://jianlongliu.github.io/antex/) · [Interface showcase](https://jianlongliu.github.io/antex/showcase.html) · [技术文档](https://jianlongliu.github.io/antex/docs/)
+
 ![antex home screen](docs/home.png)
 
 <sub>Verified 2026-11-14 · opencode 2.3.0 (opentui 0.8.4) · Rust 1.99.1</sub>
@@ -177,6 +179,16 @@ metrics 或应用日志重新打开。垫片不向任何遥测端点发送使用
 
 ## Installation
 
+### One-line install (latest stable)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash
+```
+
+The script detects Arch Linux x86_64 or macOS Apple Silicon, reads the latest stable release, verifies `SHA256SUMS`, and installs it. It never picks a prerelease. Source: [`script/install.sh`](script/install.sh). Install Ante first.
+
+Prefer a specific version? Use the manual steps below.
+
 ### Arch Linux
 
 Download the package from [Releases](https://github.com/jianlongliu/antex/releases) and install it:
@@ -190,7 +202,7 @@ This installs `antex`, `antex-tui` and `opencode2` into `/usr/bin`.
 ### macOS (Apple Silicon)
 
 ```sh
-curl -LO https://github.com/jianlongliu/antex/releases/latest/download/antex-<version>-macos-arm64.tar.gz
+curl -LO https://github.com/jianlongliu/antex/releases/download/v<version>/antex-<version>-macos-arm64.tar.gz
 tar -xzf antex-<version>-macos-arm64.tar.gz
 install -m 755 antex-<version>-macos-arm64/bin/* ~/.local/bin/
 xattr -c ~/.local/bin/antex          # macOS may SIGKILL a copied binary otherwise
@@ -203,6 +215,16 @@ xattr -c ~/.local/bin/antex          # macOS may SIGKILL a copied binary otherwi
 See [Building from source](#building-from-source).
 
 ## 安装
+
+### 一键安装（自动取最新正式版）
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash
+```
+
+脚本自动识别 Arch Linux x86_64 / macOS Apple Silicon，读取最新正式版，校验 `SHA256SUMS` 后安装；不会选中预览版。源码见 [`script/install.sh`](script/install.sh)。需要先装好 Ante。
+
+要指定版本？用下面的手动步骤。
 
 ### Arch Linux
 
@@ -217,7 +239,7 @@ pkexec pacman -U antex-<版本>-1-x86_64.pkg.tar.zst
 ### macOS（Apple Silicon）
 
 ```sh
-curl -LO https://github.com/jianlongliu/antex/releases/latest/download/antex-<版本>-macos-arm64.tar.gz
+curl -LO https://github.com/jianlongliu/antex/releases/download/v<版本>/antex-<版本>-macos-arm64.tar.gz
 tar -xzf antex-<版本>-macos-arm64.tar.gz
 install -m 755 antex-<版本>-macos-arm64/bin/* ~/.local/bin/
 xattr -c ~/.local/bin/antex          # 不清理的话 macOS 可能直接 SIGKILL 掉拷贝过的二进制
@@ -307,7 +329,7 @@ antex-tui --server http://127.0.0.1:41999     # 终端 B：客户端
 pkexec pacman -U antex-<new-version>-1-x86_64.pkg.tar.zst
 
 # macOS
-curl -LO https://github.com/jianlongliu/antex/releases/latest/download/antex-<new-version>-macos-arm64.tar.gz
+curl -LO https://github.com/jianlongliu/antex/releases/download/v<new-version>/antex-<new-version>-macos-arm64.tar.gz
 tar -xzf antex-<new-version>-macos-arm64.tar.gz
 install -m 755 antex-<new-version>-macos-arm64/bin/* ~/.local/bin/
 xattr -c ~/.local/bin/antex
@@ -338,7 +360,7 @@ Versions are always `date + same-day sequence`; the channel is the suffix:
 pkexec pacman -U antex-<新版本>-1-x86_64.pkg.tar.zst
 
 # macOS
-curl -LO https://github.com/jianlongliu/antex/releases/latest/download/antex-<新版本>-macos-arm64.tar.gz
+curl -LO https://github.com/jianlongliu/antex/releases/download/v<新版本>/antex-<新版本>-macos-arm64.tar.gz
 tar -xzf antex-<新版本>-macos-arm64.tar.gz
 install -m 755 antex-<新版本>-macos-arm64/bin/* ~/.local/bin/
 xattr -c ~/.local/bin/antex

@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>antex — 两条线，一个换乘站</title>
+  <meta name="description" content="antex 让 opencode 的 TUI 直接驱动 Ante：一个 Rust 垫片实现 opencode v2 协议，界面来自 OpenTUI，数据全部来自 Ante。">
+  <meta name="theme-color" content="#f4f3ee">
+  <meta property="og:title" content="antex — 两条线，一个换乘站">
+  <meta property="og:description" content="opencode 的界面，接上 Ante 的后端。Ante 不 vendor，照常升级。">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="en" href="en.html">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">跳到正文</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" aria-label="antex 首页">
+        <b>ANTEX</b><span>ANTE + OPENTUI</span>
+      </a>
+      <nav class="site-nav" aria-label="站点导航">
+        <a href="#overview">概览</a>
+        <a href="#features">功能</a>
+        <a href="showcase.html">界面</a>
+        <a href="#install">安装</a>
+        <a href="docs/">文档</a>
+        <a href="https://github.com/jianlongliu/antex">源码</a>
+        <a class="lang" href="en.html" lang="en" hreflang="en">EN</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>两条线，<br>一个换乘站。</h1>
+        <p class="lede"><b>opencode 的界面，接上 Ante 的后端。</b>antex 是中间的换乘通道：一个 Rust 垫片说 opencode 的 v2 协议，消息、工具调用和 token 全部来自 Ante。Ante 不 vendor，照常升级。</p>
+        <div class="routes" aria-label="两条线路">
+          <span class="route a"><i aria-hidden="true"></i>A 线 · Ante 后端</span>
+          <span class="route b"><i aria-hidden="true"></i>B 线 · OpenTUI 界面</span>
+        </div>
+        <div class="hero-actions">
+          <button class="btn primary" type="button" data-copy-first>复制安装命令</button>
+          <a class="btn ghost" href="docs/">阅读文档</a>
+        </div>
+        <p class="note">Arch Linux x86_64 · macOS Apple Silicon · 需要先装 Ante · MIT</p>
+      </div>
+
+      <div class="map-panel">
+        <div class="map-head"><span><b>线路图</b> · 架构示意</span><span>图 01 / 2026.12</span></div>
+        <div class="map-canvas">
+          <svg viewBox="0 0 760 470" role="group" aria-labelledby="map-title map-desc" preserveAspectRatio="xMidYMid meet">
+            <title id="map-title">Ante 与 OpenTUI 通过 antex 换乘的线路图</title>
+            <desc id="map-desc">蓝色 A 线代表 Ante 后端，红色 B 线代表 OpenTUI 界面，两条线在 antex 换乘站相交。antex 是中间的协议垫片。</desc>
+            <defs>
+              <pattern id="transit-grid" width="38" height="38" patternUnits="userSpaceOnUse">
+                <path class="map-grid" d="M38 0H0V38"/>
+              </pattern>
+            </defs>
+            <rect width="760" height="470" fill="url(#transit-grid)"/>
+            <path class="rail-a" d="M-20 250 C 120 250, 150 250, 250 250 S 390 250, 430 250 S 560 250, 780 250"/>
+            <path class="rail-b" d="M470 -20 C 470 90, 470 120, 470 200 S 470 330, 470 490"/>
+
+            <a class="map-station" href="#overview" aria-label="Ante 后端">
+              <circle class="station-dot" cx="150" cy="250" r="10"/>
+              <circle class="station-core" cx="150" cy="250" r="3"/>
+            </a>
+            <a class="map-station" href="#install" aria-label="ANTEX 换乘站">
+              <circle class="station-dot" cx="470" cy="250" r="19"/>
+              <circle class="station-core" cx="470" cy="250" r="7"/>
+            </a>
+            <a class="map-station" href="#features" aria-label="Ante 工具执行">
+              <circle class="station-dot" cx="680" cy="250" r="10"/>
+              <circle class="station-core" cx="680" cy="250" r="3"/>
+            </a>
+            <a class="map-station" href="showcase.html" aria-label="OpenTUI 会话视图">
+              <circle class="station-dot" cx="470" cy="88" r="10"/>
+              <circle class="station-core" cx="470" cy="88" r="3"/>
+            </a>
+            <a class="map-station" href="#features" aria-label="OpenTUI 工具块与审批">
+              <circle class="station-dot" cx="470" cy="400" r="10"/>
+              <circle class="station-core" cx="470" cy="400" r="3"/>
+            </a>
+
+            <text class="map-label" x="150" y="222" text-anchor="middle">Ante</text>
+            <text class="map-sub" x="150" y="281" text-anchor="middle">智能体运行时</text>
+            <text class="map-label" x="500" y="239">ANTEX 换乘</text>
+            <text class="map-sub" x="500" y="279">v2 协议垫片 · Rust</text>
+            <text class="map-label" x="680" y="222" text-anchor="middle">Ante</text>
+            <text class="map-sub" x="680" y="281" text-anchor="middle">工具执行</text>
+            <text class="map-label" x="490" y="64">OpenTUI</text>
+            <text class="map-sub" x="490" y="112">会话视图 / 输入框</text>
+            <text class="map-sub" x="66" y="236">A 线 · 后端</text>
+            <text class="map-sub" x="486" y="340">B 线 · 界面</text>
+            <text class="map-label" x="490" y="390">OpenTUI</text>
+            <text class="map-sub" x="490" y="415">工具块 / 审批</text>
+          </svg>
+
+        </div>
+        <div class="mobile-route" aria-label="Ante 到 OpenTUI 的换乘顺序">
+          <div class="mr-stop"><span class="mr-dot a" aria-hidden="true"></span><span><b>Ante</b><em>后端 · 智能体运行时</em></span></div>
+          <div class="mr-stop"><span class="mr-dot x" aria-hidden="true"></span><span><b>antex</b><em>换乘 · v2 协议垫片</em></span></div>
+          <div class="mr-stop"><span class="mr-dot b" aria-hidden="true"></span><span><b>OpenTUI</b><em>界面 · 会话视图与输入框</em></span></div>
+        </div>
+        <div class="map-legend"><span><i class="a" aria-hidden="true"></i>A 线 · Ante</span><span><i class="b" aria-hidden="true"></i>B 线 · OpenTUI</span><span>换乘 = 协议垫片</span><a class="map-showcase" href="showcase.html">真实界面 →</a></div>
+      </div>
+    </section>
+
+    <section class="install-strip" aria-labelledby="strip-title">
+      <div class="wrap install-strip-inner">
+        <div class="install-label" id="strip-title"><b>下一班 · 自动取最新正式版</b></div>
+        <div class="command-block">
+          <div class="command">
+            <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
+            <button class="copy" type="button" data-copy aria-live="polite">复制</button>
+          </div>
+        </div>
+        <a class="btn" href="#install">完整步骤</a>
+      </div>
+    </section>
+
+    <section class="section" id="overview" aria-labelledby="overview-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="overview-title">为什么是换乘，不是分叉。</h2>
+          <p>Ante 管后端，OpenTUI 管界面；antex 不把任何一方吞进来，只在中间做协议换乘。两端都能独立升级，唯一耦合点是协议。</p>
+        </div>
+        <div class="route-line">
+          <article class="stop">
+            <span class="tag">A 线 · 后端</span>
+            <h3>Ante</h3>
+            <p>模型路由、工具执行、会话状态都在你装好的 Ante 里。antex 不打包它，也不改它。</p>
+          </article>
+          <article class="stop">
+            <span class="tag">换乘站 · 垫片</span>
+            <h3>antex</h3>
+            <p>一个 Rust 二进制实现 opencode v2 的 server 协议；事件、审批、提问、会话列表都从这里过。</p>
+          </article>
+          <article class="stop">
+            <span class="tag">B 线 · 界面</span>
+            <h3>OpenTUI</h3>
+            <p>opencode 自带的 TUI 负责你看到的会话视图、输入框、工具块和键位。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="features-title">你看到的，都是 Ante 的真实数据。</h2>
+          <p>没有模拟回复，没有占位事件。下面这些都在真机上跑通过；未完成与遗弃的入口不在这里假装有。</p>
+        </div>
+        <div>
+          <div class="board" role="table" aria-label="功能与实测状态">
+            <div class="sr-only" role="row">
+              <div role="columnheader">功能</div>
+              <div role="columnheader">说明</div>
+              <div role="columnheader">状态</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>流式文本</div>
+              <div class="desc" role="cell">助手回复逐字出现，思考块单独显示为 <code>+ Thought</code>。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>工具调用</div>
+              <div class="desc" role="cell">Bash、Read、Write、Glob、Grep、WebFetch、WebSearch、Agent、AskUser 按客户端自己的单元格渲染。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>审批</div>
+              <div class="desc" role="cell">Ante 暂停时 TUI 弹 <code>Permission required</code>，在 TUI 批准后继续执行。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>提问表单</div>
+              <div class="desc" role="cell">AskUser 的选项落在客户端表单里，选择后作为下一条用户消息回到 Ante。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>会话列表与恢复</div>
+              <div class="desc" role="cell">读 <code>~/.ante/sessions</code>；打开历史会话时从 <code>events.jsonl</code> 重放。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>排队与插队</div>
+              <div class="desc" role="cell">回合中排队，<code>ctrl+s</code> 把排队消息插进当前回合。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>额度面板</div>
+              <div class="desc" role="cell">侧栏 Quota 面板走 <code>antex.quota</code> RPC，60 秒刷新。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>遥测关闭</div>
+              <div class="desc" role="cell">serve / catalog / auth / usage / version probe 全部强制 <code>ANTE_TELEMETRY=off</code>。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+          </div>
+          <p class="board-note">状态只写已经验证过的事实。未完成项的验证法与入口见 README 的 Todo / Abandoned 两节。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install" aria-labelledby="install-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="install-title">选一个站台，把线接上。</h2>
+          <p>先装好 Ante；antex 只提供垫片和客户端，不替你装后端。脚本自动识别平台，读取 GitHub 的最新正式版，并校验 SHA256SUMS。</p>
+        </div>
+        <div>
+          <div class="install-panel">
+            <p class="install-lead"><b>一键安装</b> · 自动取最新正式版；预览版不会被选中。</p>
+            <div class="command">
+              <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
+              <button class="copy" type="button" data-copy aria-live="polite">复制</button>
+            </div>
+            <p class="hint">脚本源码在 <a href="https://github.com/jianlongliu/antex/blob/master/script/install.sh">script/install.sh</a>，安装前可以先读。GitHub 被限流时，去 <a href="https://github.com/jianlongliu/antex/releases">Releases</a> 手动下载。</p>
+            <details class="manual">
+              <summary>手动安装 / 指定版本</summary>
+              <div class="platform-block" data-command-set="install">
+                <div class="platforms" role="group" aria-label="安装平台">
+                  <button class="platform" type="button" data-platform="arch" aria-pressed="true">Arch Linux</button>
+                  <button class="platform" type="button" data-platform="macos" aria-pressed="false">macOS arm64</button>
+                </div>
+                <div class="command">
+                  <code data-command>pkexec pacman -U antex-&lt;version&gt;-1-x86_64.pkg.tar.zst</code>
+                  <button class="copy" type="button" data-copy aria-live="polite">复制</button>
+                </div>
+              </div>
+              <p class="hint">把 <code>&lt;version&gt;</code> 换成 Releases 里的实际版本号。Arch 包装到 <code>/usr/bin</code>，含 <code>antex</code>、<code>antex-tui</code>、<code>opencode2</code>；macOS 的 <code>~/.local/bin</code> 默认不在 <code>PATH</code>。</p>
+            </details>
+            <p class="req"><b>依赖：</b>已安装的 <a href="https://github.com/AntigmaLabs/ante">Ante</a>（agent 后端）；Arch Linux x86_64 或 macOS Apple Silicon；其他平台未实测。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="docs" aria-labelledby="docs-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="docs-title">三条线路，往深处走。</h2>
+          <p>技术分册目前是中文；主页与安装说明提供英文。文档源仍在仓库的 <code>docs/</code>，站点只做渲染。</p>
+        </div>
+        <div>
+          <div class="docs-list">
+            <a class="doc-row" href="docs/implementation.html">
+              <span class="line">01</span>
+              <span><h3>实现与验收</h3><p>事件顺序、审批、提问、记录回读、验收开关。</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/pitfalls.html">
+              <span class="line">02</span>
+              <span><h3>坑与协议约定</h3><p>v2 API 约定、事件名、关键坑、Herdr 集成。</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/client-patches.html">
+              <span class="line">03</span>
+              <span><h3>客户端补丁与上游魔改</h3><p>首页 logo、语言、入口、补丁清单、同步上游。</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+          </div>
+          <p class="board-note">文档由 mdBook 从 <code>docs/*.md</code> 生成；不在这里另维护一份正文。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand"><b>ANTEX</b>界面、主题、键位来自 OpenTUI；所有数据来自 Ante。<br>MIT · 无统计 · 无跟踪 · 2026.12</div>
+      <div class="footer-links">
+        <a href="https://github.com/jianlongliu/antex">GitHub</a>
+        <a href="https://github.com/jianlongliu/antex/releases">Releases</a>
+        <a href="https://github.com/jianlongliu/antex/blob/master/LICENSE">License</a>
+        <a href="docs/">文档</a>
+        <a href="en.html" hreflang="en">English</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
+</html>

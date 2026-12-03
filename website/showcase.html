@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>界面展厅 — antex</title>
+  <meta name="description" content="antex 的真实 TUI 界面：首页字标、输入框、模型行、键位和页脚版本号，全部由一次真实运行渲染。">
+  <meta name="theme-color" content="#f4f3ee">
+  <meta property="og:title" content="界面展厅 — antex">
+  <meta property="og:description" content="不是效果图，是脚本在 PTY 里跑真实 antex 后渲染出来的界面。">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="en" href="showcase-en.html">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="showcase.css">
+</head>
+<body>
+  <a class="skip" href="#main">跳到正文</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" aria-label="antex 首页">
+        <b>ANTEX</b><span>ANTE + OPENTUI</span>
+      </a>
+      <nav class="site-nav" aria-label="站点导航">
+        <a href="index.html#overview">概览</a>
+        <a href="index.html#features">功能</a>
+        <a href="showcase.html" aria-current="page">界面</a>
+        <a href="index.html#install">安装</a>
+        <a href="docs/">文档</a>
+        <a href="https://github.com/jianlongliu/antex">源码</a>
+        <a class="lang" href="showcase-en.html" lang="en" hreflang="en">EN</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="showcase-hero wrap" aria-labelledby="showcase-title">
+      <div class="showcase-head">
+        <div>
+          <h1 id="showcase-title">真实界面，<br>不靠效果图。</h1>
+        </div>
+        <div>
+          <p class="lede">这张图由 <code>script/shot-home.py</code> 从一次真实的 <b>antex</b> 运行渲染：纯色终端底、真实模型行、真实版本号。没有 mock 数据，也没有手绘占位。</p>
+          <div class="hero-actions">
+            <a class="btn primary" href="index.html#install">安装 antex</a>
+            <a class="btn ghost" href="docs/">阅读技术文档</a>
+          </div>
+        </div>
+      </div>
+
+      <figure class="stage" aria-labelledby="stage-title">
+        <div class="stage-head"><span><b id="stage-title">站台 01 · 首页</b></span><span>真实运行 · 120 × 34 cells</span></div>
+        <div class="shot-wrap">
+          <a class="shot-link" href="assets/home.png" target="_blank" rel="noopener" title="打开原始截图">
+            <img src="assets/home.png" alt="antex 真实运行截图：ANTEX 字标、Ask anything 输入框、Auto · DeepSeek 模型行、shift+tab 与 ctrl+p 键位、页脚版本号">
+          </a>
+          <span class="callout c1" aria-hidden="true">1</span>
+          <span class="callout c2" aria-hidden="true">2</span>
+          <span class="callout c3" aria-hidden="true">3</span>
+          <span class="callout c4" aria-hidden="true">4</span>
+        </div>
+        <figcaption class="stage-foot"><span>图 01 / 2026.12.02</span><a href="assets/home.png" target="_blank" rel="noopener">打开原图 →</a></figcaption>
+      </figure>
+
+      <div class="exhibit-legend">
+        <article class="exhibit-item">
+          <span class="num">01</span>
+          <p class="exhibit-name">首页字标</p>
+          <p>ANTEX 是编进客户端的常量；垫片喂不进去，所以这处只能改源码。</p>
+        </article>
+        <article class="exhibit-item">
+          <span class="num">02</span>
+          <p class="exhibit-name">输入框与模型行</p>
+          <p>Ask anything… 和 Auto · DeepSeek… 都来自这次运行；模型与 effort 由 Ante 提供。</p>
+        </article>
+        <article class="exhibit-item">
+          <span class="num">03</span>
+          <p class="exhibit-name">键位</p>
+          <p>shift+tab agents / ctrl+p commands 来自 OpenTUI 的默认键位，不是网页自造。</p>
+        </article>
+        <article class="exhibit-item">
+          <span class="num">04</span>
+          <p class="exhibit-name">页脚版本</p>
+          <p>ante 0.4.1 · antex 2026-12-02：后端版本与垫片构建日期，不是客户端自报的版本。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="provenance" aria-labelledby="provenance-title">
+      <div class="wrap provenance-grid">
+        <div>
+          <h2 id="provenance-title">不是效果图，是渲染出来的。</h2>
+          <p>脚本在 PTY 里启动真实的 antex，把终端输出重放成屏幕，再用 ImageMagick 的 Pango 渲染成 PNG。没有模拟回复，也没有手写占位；截图会随实际版本变化。</p>
+          <p class="note">需要 <code>uv</code>、<code>pyte</code> 和 ImageMagick。命令里的字体与终端颜色取自当前环境。</p>
+        </div>
+        <div>
+          <div class="render-command"><code>uv run --with pyte script/shot-home.py \
+  --cmd /usr/bin/antex \
+  --out website/assets/home.png \
+  --wait 12</code></div>
+          <p class="render-caption">脚本源码：<a href="https://github.com/jianlongliu/antex/blob/master/script/shot-home.py">script/shot-home.py</a> · 截图：<a href="assets/home.png">assets/home.png</a></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="continue" aria-labelledby="continue-title">
+      <div class="wrap continue-grid">
+        <div>
+          <h2 id="continue-title">界面之后，是协议。</h2>
+          <p class="note">技术分册仍是中文；主页与安装说明提供英文。</p>
+        </div>
+        <div>
+          <div class="docs-list">
+            <a class="doc-row" href="docs/implementation.html">
+              <span class="line">01</span>
+              <span><h3>实现与验收</h3><p>事件顺序、审批、提问、记录回读、验收开关。</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/pitfalls.html">
+              <span class="line">02</span>
+              <span><h3>坑与协议约定</h3><p>v2 API 约定、事件名、关键坑、Herdr 集成。</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/client-patches.html">
+              <span class="line">03</span>
+              <span><h3>客户端补丁与上游魔改</h3><p>首页 logo、语言、入口、补丁清单、同步上游。</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="index.html#install">
+              <span class="line">→</span>
+              <span><h3>安装 antex</h3><p>自动取最新正式版；先装好 Ante。</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand"><b>ANTEX</b>界面、主题、键位来自 OpenTUI；所有数据来自 Ante。<br>MIT · 无统计 · 无跟踪 · 2026.12</div>
+      <div class="footer-links">
+        <a href="https://github.com/jianlongliu/antex">GitHub</a>
+        <a href="https://github.com/jianlongliu/antex/releases">Releases</a>
+        <a href="https://github.com/jianlongliu/antex/blob/master/LICENSE">License</a>
+        <a href="index.html">主页</a>
+        <a href="showcase-en.html" hreflang="en">English</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
