@@ -597,6 +597,7 @@ install -m 755 target/release/antex ~/.local/bin/antex
 | ante-sdk | 0.4.1 | the `Op`/`Evt` protocol; follows Ante's version series |
 | reqwest | 0.12.28 | OAuth round-trips, quota fetching (rustls) |
 | image | 0.25.10 | image compression |
+| qrcode | 0.15.0 | terminal QR for `antex pair` |
 | base64 | 0.22.1 | inline `data:` URLs |
 | sha2 | 0.10.9 | attachment deduplication |
 | chrono | 0.4.45 | RFC3339 timestamps in Ante's logs |
@@ -631,6 +632,7 @@ install -m 755 target/release/antex ~/.local/bin/antex
 | ante-sdk | 0.4.1 | 连 Ante（`Op`/`Evt` 协议），跟着 Ante 的版本系列走 |
 | reqwest | 0.12.28 | OAuth 往返、额度取数（rustls） |
 | image | 0.25.10 | 贴图压缩 |
+| qrcode | 0.15.0 | `antex pair` 的终端二维码 |
 | base64 | 0.22.1 | 内联 `data:` URL 收发 |
 | sha2 | 0.10.9 | 附件去重 |
 | chrono | 0.4.45 | 读 Ante 日志里的 RFC3339 时间戳 |
@@ -656,6 +658,7 @@ src/repair.rs        rebuilds meta.json/dialog.json for sessions killed mid-turn
 src/terminal.rs      raw-mode capture, signal forwarding, parent-death signal
 build.rs             bakes the compiled-in ante-sdk version into the binary
 script/              build-tui.sh · upgrade-upstream.sh · shot-home.py · tui_drive.py
+packaging/           antex.service — systemd user unit installed by the Arch package
 vendor/opencode/     upstream opencode as a git subtree — the thing being patched
 docs/                implementation notes (see below)
 ```
@@ -679,6 +682,7 @@ src/repair.rs        回合被杀的会话，补 meta.json/dialog.json
 src/terminal.rs      raw mode 存取、信号转发、父进程死亡信号
 build.rs             把编译用的 ante-sdk 版本写进二进制
 script/              build-tui.sh · upgrade-upstream.sh · shot-home.py · tui_drive.py
+packaging/           antex.service —— Arch 包安装的 systemd user unit
 vendor/opencode/     上游 opencode（git subtree）——魔改对象
 docs/                细节分册（见下表）
 ```
