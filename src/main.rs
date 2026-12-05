@@ -3033,7 +3033,9 @@ async fn flush_after_reconnect(store: &Store) {
     // 用户正看着的那条先来：它多半就是刚断掉的那条。
     sessions.sort_by_key(|id| Some(id) == viewed.as_ref());
     for session in sessions {
-        flush_queue(store, &session).await;
+        if flush_queue(store, &session).await {
+            break;
+        }
     }
 }
 
@@ -3054,6 +3056,15 @@ async fn attach_session(
     expect: &Id,
     inbox: &str,
 ) {
+    // The event pump resolves every event through `active`, so point it at the
+    // session being attached before the resume/start goes out. The replay that
+    // follows is this session's history, and after a switch it must not be
+    // filed under the one that was live before. Callers only arrive here when
+    // the old turn is over (or there is no live turn); `session_prompt` queues
+    // instead of switching while Ante is busy.
+    if let Ok(mut active) = store.ante.active.lock() {
+        *active = Some(id.to_string());
+    }
     // The client's id and Ante's archive name are not the same thing, so the
     // archive is looked up by mapping, not by guessing.
     let known = store.ante.archive_of(id);
@@ -3317,6 +3328,12 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
     let mut step_anchor = now_ms();
     // The session Herdr was last told about, so a switch is reported once.
     let mut herdr_session: Option<String> = None;
+    // Which session each turn belongs to. The pump resets its step state on
+    // `TurnStart`, so a prompt may only switch the live session after the old
+    // turn's `TurnEnd` has been handled. This map is the defensive half: a
+    // `TurnEnd` that arrives after `active` moved must still close the session
+    // that started the turn, not the one the client just opened.
+    let mut turn_sessions: HashMap<String, String> = HashMap::new();
 
     while let Some(msg) = rx.recv().await {
         trace_ante(&msg.event);
@@ -3335,8 +3352,18 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                 false
             }
         };
-        let Some(session) = store.ante.active.lock().ok().and_then(|s| s.clone()) else {
+        let Some(active_session) = store.ante.active.lock().ok().and_then(|s| s.clone()) else {
             continue;
+        };
+        // A turn names itself on both ends. If its `TurnStart` was seen under
+        // one session and `active` has since moved, the end still belongs to
+        // the session that started it; filing it under the new one leaves the
+        // old session's client spinner up forever.
+        let session = if let Evt::TurnEnd { turn_id, .. } = &msg.event {
+            let key = turn_id.to_string();
+            turn_sessions.remove(&key).unwrap_or(active_session)
+        } else {
+            active_session
         };
         // The session this connection was switching to never opened, so the
         // prompts the flush just handed over went to a session that does not
@@ -3644,6 +3671,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             }
             Evt::TurnStart { turn_id } => {
                 turn = turn_id.to_string();
+                turn_sessions.insert(turn.clone(), session.clone());
                 // Which prompt started this turn decides whether `/undo` can name
                 // it later. Ante reports the turn's id, not the message's, and the
                 // two are unrelated strings — so the pair is recorded here, where
@@ -4055,7 +4083,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         &session,
                     );
                 }
-                flush_queue(&store, &session).await;
+                flush_after_turn(&store, &session).await;
             }
             // Ante refused something — most often a `RewindSession` (it declines
             // while a turn runs, when the boundary predates a resume, or when a
@@ -7058,16 +7086,16 @@ async fn skills(
 /// this session — after a disconnect, say — the switch happens here first, which
 /// is also what puts the conversation back on its feet; anything else would land
 /// in whichever session the connection happens to be driving.
-async fn flush_queue(store: &Store, session: &str) {
+async fn flush_queue(store: &Store, session: &str) -> bool {
     if store.ante.busy() {
-        return;
+        return false;
     }
     let Some((inbox_id, text)) = store.steer_head(session) else {
-        return;
+        return false;
     };
     let Some(ops) = store.ante.ops.lock().await.clone() else {
         store.set_delivery(session, &inbox_id, "queue");
-        return;
+        return false;
     };
     let input = ante_sdk::protocol::op_msg(Op::UserInput(text));
     store.ante.note_turning(&input.id.to_string(), &inbox_id);
@@ -7078,9 +7106,34 @@ async fn flush_queue(store: &Store, session: &str) {
     if let Err(err) = ops.send(input).await {
         log_line(&format!("ante: 排队消息发送失败：{err}"));
         store.set_delivery(session, &inbox_id, "queue");
-        return;
+        return false;
     }
     log_line(&format!("ante: 排队消息 {inbox_id} 交给 Ante"));
+    true
+}
+
+/// A turn ended: hand its own queue over first; if it had none, start the
+/// oldest queue another session is holding. One connection can only run one
+/// turn, so this starts at most one and lets that turn's end take the next.
+/// This is what makes a prompt submitted while A was running start B after A
+/// closes, instead of leaving B queued forever.
+async fn flush_after_turn(store: &Store, finished: &str) {
+    if flush_queue(store, finished).await {
+        return;
+    }
+    let next = store.pending.lock().ok().and_then(|queues| {
+        queues
+            .iter()
+            .filter(|(session, queue)| {
+                session.as_str() != finished
+                    && queue.iter().any(|item| item["delivery"] == "queue")
+            })
+            .map(|(session, _)| session.clone())
+            .min()
+    });
+    if let Some(session) = next {
+        let _ = flush_queue(store, &session).await;
+    }
 }
 
 /// `GET /api/session/{id}/inbox` — what the client queued and we are holding.
@@ -7278,7 +7331,7 @@ async fn session_prompt(
     // `steer` is what the client sends by default: typed while a turn is running
     // it goes *into* that turn (Ante's own `Ctrl+S`), otherwise it starts one.
     // `queue` is held by the shim until the turn boundary — see `Store::pending`.
-    let delivery = match body.get("delivery").and_then(|v| v.as_str()) {
+    let mut delivery = match body.get("delivery").and_then(|v| v.as_str()) {
         Some("queue") => "queue",
         _ => "steer",
     };
@@ -7312,6 +7365,22 @@ async fn session_prompt(
     if !files.is_empty() {
         log_line(&format!("attachments: 暂存 {} 个附件，随消息提及给 Ante", files.len()));
     }
+    // Ante drives one live session. A prompt for another one may only switch
+    // after the running turn has closed: changing `active` first is what filed
+    // A's `TurnEnd` under B and left A's spinner running on the phone. Hold the
+    // prompt as a queue item; the turn-end sweep starts it once A is settled.
+    let live = store.ante.live_id();
+    let switching = live.as_deref() != Some(id.as_str());
+    if switching && store.ante.busy() {
+        if delivery != "queue" {
+            log_line(&format!(
+                "ante: {} 还在跑，{} 的消息先排队，等这一轮收尾再切",
+                live.as_deref().unwrap_or("当前会话"),
+                id
+            ));
+        }
+        delivery = "queue";
+    }
     let user = json!({
         "id": user_id,
         "type": "user",
@@ -7326,7 +7395,7 @@ async fn session_prompt(
     // Tell the client about the user's message: `inbox.enqueued` admits it into
     // the transcript, and `delivered` moves it into place. Without these the
     // client only has its own optimistic copy and the order comes out wrong.
-    let item = json!({
+    let mut item = json!({
         "id": user_id,
         "sessionID": id,
         "time": { "created": now_ms() },
@@ -7354,23 +7423,40 @@ async fn session_prompt(
         return Json(json!({ "data": item }));
     }
 
-    // Point the event pump at this session, then hand the text to Ante.
-    if let Ok(mut active) = store.ante.active.lock() {
-        *active = Some(id.clone());
-    }
     // The client carries the chosen agent in the prompt body (it does not call
     // the switch route for a plain `shift+tab`), so the agent is applied here.
     let mode = current_permission_mode(&store);
 
     let ops = store.ante.ops.lock().await.clone();
     // Ante drives one session per connection, so a prompt aimed at a session
-    // other than the live one switches it over first. Without this every prompt
-    // landed in whichever session this run happened to open, and the reply was
-    // merely *shown* under the session the TUI was looking at.
+    // other than the live one switches it over first. `attach_session` points
+    // the pump at the target; a same-session prompt points it here because
+    // there is no attach to do it.
     let switch = store.ante.live_id().as_deref() != Some(id.as_str());
+    if !switch && let Ok(mut active) = store.ante.active.lock() {
+        *active = Some(id.clone());
+    }
     match ops {
         Some(ops) => {
             if switch {
+                // A turn may have started between the check above and here.
+                // Never move `active` under a running turn: put the prompt back
+                // into the queue and let the turn-end sweep retry the switch.
+                if store.ante.busy() {
+                    item["delivery"] = json!("queue");
+                    store.set_delivery(&id, &user_id, "queue");
+                    store.publish_durable(
+                        "session.inbox.delivery.changed",
+                        json!({ "sessionID": id, "inboxID": user_id, "delivery": "queue" }),
+                        &id,
+                    );
+                    log_line(&format!(
+                        "ante: {} 仍在跑，{} 的消息留在队列里",
+                        store.ante.live_id().unwrap_or_default(),
+                        id
+                    ));
+                    return Json(json!({ "data": item }));
+                }
                 // What our own turn will be answered with: Ante replays a
                 // resumed conversation before it gets to this `UserInput`, and
                 // the guard drops that replay until the turn this op id starts.
@@ -7420,6 +7506,11 @@ async fn session_prompt(
             // 与 Ante 没连上。这条消息不进 Ante，但也不丢：它留在队列里，重连
             // 之后由 `flush_after_reconnect` 交出去。同时把断线摆到界面上——
             // 只写日志的话，用户看到的是一条永远 Pending 的消息。
+            // 没有连接就没有正在跑的回合，`active` 可以先指向这条会话；
+            // 重连后的 `attach_session` 会再确认一次。
+            if let Ok(mut active) = store.ante.active.lock() {
+                *active = Some(id.clone());
+            }
             let reason = store.ante.link().reason();
             store.set_delivery(&id, &user_id, "queue");
             store.publish_durable(
@@ -7432,7 +7523,7 @@ async fn session_prompt(
         }
     }
     // A session that just became live may still carry a queue from before.
-    flush_queue(&store, &id).await;
+    let _ = flush_queue(&store, &id).await;
 
     Json(json!({ "data": { "id": user_id, "sessionID": id, "type": "user", "time": { "created": now_ms() }, "payload": { "text": text, "files": files, "agents": [], "skills": [] }, "delivery": delivery } }))
 }
@@ -8754,6 +8845,144 @@ mod tests {
             status: ante_sdk::protocol::TurnEndStatus::Completed,
             steps: 1,
         }
+    }
+
+    #[test]
+    fn a_late_turn_end_is_filed_under_the_session_that_started_it() {
+        // The regression: A is running, the client opens B, and A's TurnEnd
+        // arrives afterwards. The end has to close A; filing it under B leaves
+        // A in the phone's busy set with a spinner that never stops.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let store = Store::new();
+            *store.ante.active.lock().unwrap() = Some("ses_a".to_string());
+            let mut feed = store.events.subscribe();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let pump_store = store.clone();
+            let pump = tokio::spawn(async move { pump_events(&pump_store, rx).await });
+            let turn_id = ante_sdk::protocol::Id::new("op_t");
+
+            tx.send(ante_sdk::protocol::event_msg(
+                Evt::TurnStart { turn_id: turn_id.clone() },
+                None,
+            ))
+            .expect("queue turn start");
+            let mut started = false;
+            while !started {
+                let event = tokio::time::timeout(std::time::Duration::from_secs(2), feed.recv())
+                    .await
+                    .expect("turn start should be processed")
+                    .expect("event feed alive");
+                started = event["type"] == json!("session.execution.started");
+            }
+            // The client switches to B while A is still open.
+            *store.ante.active.lock().unwrap() = Some("ses_b".to_string());
+            tx.send(ante_sdk::protocol::event_msg(
+                Evt::TurnEnd {
+                    turn_id,
+                    status: ante_sdk::protocol::TurnEndStatus::Completed,
+                    steps: 1,
+                },
+                None,
+            ))
+            .expect("queue turn end");
+            drop(tx);
+            pump.await.expect("pump task");
+
+            let mut seen = Vec::new();
+            while let Ok(event) = feed.try_recv() {
+                seen.push(event);
+            }
+            let ended = step_events(&seen, "session.execution.succeeded");
+            assert_eq!(ended.len(), 1, "A's turn must close exactly once");
+            assert_eq!(ended[0]["data"]["sessionID"], json!("ses_a"));
+            assert!(
+                step_events(&seen, "session.execution.succeeded")
+                    .iter()
+                    .all(|event| event["data"]["sessionID"] != json!("ses_b")),
+                "B must not inherit A's turn end"
+            );
+        });
+    }
+
+    #[test]
+    fn a_switch_while_busy_queues_and_keeps_the_live_session() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let store = Store::new();
+            *store.ante.active.lock().unwrap() = Some("ses_a".to_string());
+            *store.ante.live.lock().unwrap() = Some("ses_a".to_string());
+            store.ante.set_busy(true);
+            let (op_tx, mut op_rx) = tokio::sync::mpsc::channel(8);
+            *store.ante.ops.lock().await = Some(OpSender::new(op_tx));
+
+            let prompt = json!({
+                "text": "B 的消息",
+                "id": "msg_b",
+                "delivery": "steer",
+            });
+            let _ = session_prompt(
+                State(store.clone()),
+                Path("ses_b".to_string()),
+                Json(prompt),
+            )
+            .await;
+
+            assert_eq!(store.ante.active.lock().unwrap().as_deref(), Some("ses_a"));
+            assert_eq!(store.ante.live_id().as_deref(), Some("ses_a"));
+            assert!(op_rx.try_recv().is_err(), "a busy switch must not send an op");
+            let queued = store.queued("ses_b");
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0]["delivery"], json!("queue"));
+        });
+    }
+
+    #[test]
+    fn a_finished_turn_starts_another_sessions_queued_prompt() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let store = Store::new();
+            *store.ante.active.lock().unwrap() = Some("ses_a".to_string());
+            *store.ante.live.lock().unwrap() = Some("ses_a".to_string());
+            store.ante.set_busy(true);
+            let (op_tx, mut op_rx) = tokio::sync::mpsc::channel(8);
+            *store.ante.ops.lock().await = Some(OpSender::new(op_tx));
+
+            let prompt = json!({
+                "text": "B 的消息",
+                "id": "msg_b",
+                "delivery": "steer",
+            });
+            let _ = session_prompt(
+                State(store.clone()),
+                Path("ses_b".to_string()),
+                Json(prompt),
+            )
+            .await;
+            assert_eq!(store.queued("ses_b")[0]["delivery"], json!("queue"));
+
+            // A closes; the turn-end sweep has to pick B up and switch to it.
+            store.ante.set_busy(false);
+            flush_after_turn(&store, "ses_a").await;
+
+            assert_eq!(store.ante.active.lock().unwrap().as_deref(), Some("ses_b"));
+            assert_eq!(store.ante.live_id().as_deref(), Some("ses_b"));
+            assert_eq!(store.queued("ses_b")[0]["delivery"], json!("steer"));
+            let mut sent = 0;
+            while op_rx.try_recv().is_ok() {
+                sent += 1;
+            }
+            assert!(sent >= 3, "StartSession + UpdateSession + UserInput, got {sent}");
+        });
     }
 
     #[test]
