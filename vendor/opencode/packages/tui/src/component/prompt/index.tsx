@@ -728,7 +728,7 @@ export function Prompt(props: PromptProps) {
       resetComposer()
     },
     submit() {
-      void submit()
+      void submit("steer", true)
     },
   }
 
@@ -1152,8 +1152,12 @@ export function Prompt(props: PromptProps) {
   }))
 
   let submitting = false
-  async function submit(delivery: SessionInbox.Delivery = "steer") {
-    if (disabled()) return false
+  async function submit(delivery: SessionInbox.Delivery = "steer", force = false) {
+    // A permission/form replaces the composer and must still block even a
+    // programmatic submit. Losing keyboard focus to the sidebar, however, only
+    // disables *interactive* submission; callers that hand over a prompt (CLI
+    // --prompt, restored drafts, plugins) have to be able to send it anyway.
+    if (props.disabled || (!force && !enabled())) return false
     // Prevent overlapping invocations (e.g. a double-pressed Enter, or the
     // input's native onSubmit racing another dispatch). Without this guard,
     // a second call slips past the empty-input check before the first call

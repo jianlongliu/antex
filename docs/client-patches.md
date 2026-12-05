@@ -26,6 +26,8 @@
   - `packages/tui/src/feature-plugins/sidebar/quota.tsx`（**新文件**）+ `packages/tui/src/plugin/builtins.ts`（注册 `SidebarQuota`）—— 侧栏那块 `▼ Quota` 额度面板。**为什么不装现成的 opencode 插件**（`@slkiser/opencode-quota`）：插件的取数半边在 opencode 自己的 server 进程里，垫片换掉了那个 server 又不跑 JS，装上去不会动（见 [pitfalls.md](pitfalls.md)）。取数走 `context.client.rpc.call({rpcID:"antex.quota", method:"panel", input:{sessionID}})`——生成式 client 里**唯一**「任意 id + 任意方法」的通路，所以这道补丁不用动生成代码，也不必自造 `/api/quota`；失败只 `console.warn`，旧数据留在屏上。刷新是 60 秒定时 + 每个 `session.step.ended`。
   - `packages/tui/src/feature-plugins/sidebar/footer.tsx` —— 侧栏那张 `Getting started / Connect provider` 卡片不再渲染：它读 `/api/integration`（垫片空），点「Connect provider」进的是空对话框，纯死路（同文件里那个工作目录行是好的，留着）
   - `packages/tui/src/util/renderer.ts` —— 设置窗口标题前先**把控制字符换成空格**，并把原生异常吞掉。OpenTUI 0.8 的 `ot_session_control` 只收可打印文本，C0/DEL/C1 一律 `InvalidArgument`；标题又来自会话首条消息（含换行），这个异常从 Solid effect 冒出来会把整个 TUI 带走（2026-11-14：粘一段多行内容就崩，见 [pitfalls.md](pitfalls.md)）。垫片侧的 `clean_title()` 同步拍平标题，见 [implementation.md](implementation.md)。
+  - `packages/tui/src/component/session-frame.tsx` —— sidebar 拿到焦点时 composer 会被 `InteractivityProvider` 禁用，但 `pane.focus.left` 只在 terminal/panel 时启用，键盘回不到会话。把 sidebar 也纳入 `pane.focus.left`，并在收起 sidebar 时主动 `focusSession()`；否则输入框保持 muted，回车和 `--prompt` 都静默失败（2026-12-05）。
+  - `packages/tui/src/component/prompt/index.tsx` —— `PromptRef.submit()` 是程序化提交（`--prompt`、startup、恢复草稿），不应因 TUI 失焦被 `disabled()` 静默拦掉。给它加 `force`：只绕过 interactivity 失焦，仍尊重权限/表单的 `props.disabled`（同上）。
 - 编出来的客户端装在 `~/.local/bin/antex-tui`，**`antex` 默认就用它**（源码模式启动不慢，且底部没有 dev 模式的 `✓ Server ○ UI…` 那行）。
 - **上游更新后**（`git subtree pull`）跑一次 `script/build-tui.sh` 即可；两步合一就是下面那条 `./script/upgrade-upstream.sh`。
 - 想临时切回官方二进制：`ANTEX_CLIENT=opencode2 antex`。

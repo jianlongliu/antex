@@ -116,8 +116,8 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
     if (sidebarVisible()) return "sidebar"
   })
   const toggleSidebar = () => {
+    const visible = rightPane() === "sidebar"
     batch(() => {
-      const visible = rightPane() === "sidebar"
       void config
         .update((draft) => {
           draft.session = { ...draft.session, sidebar: visible ? "hide" : "auto" }
@@ -127,8 +127,11 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
       if (!visible && activePanel()) panels.close()
       if (!visible && selectedTerminal()) void sessions.selectTerminal(props.sessionID, null).catch(toast.error)
     })
+    // Hiding the sidebar removes the pane that held focus. Without this the
+    // composer stays muted and Enter does nothing until the user clicks it.
+    if (!visible) focusSession()
   }
-  const focusSession = () => {
+  function focusSession() {
     if (fullscreen()) return
     // Permission prompts replace the input, so returning focus must not depend on it.
     if (activePane() === "right") renderer.currentFocusedRenderable?.blur()
@@ -163,7 +166,9 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   })
   Keymap.createLayer(() => ({
     mode: "global",
-    enabled: () => (rightPane() === "terminal" || activePanel() !== undefined) && dialog.stack.length === 0,
+    enabled: () =>
+      (rightPane() === "terminal" || rightPane() === "sidebar" || activePanel() !== undefined) &&
+      dialog.stack.length === 0,
     commands: [
       {
         id: "pane.focus.left",

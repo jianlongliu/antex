@@ -33,6 +33,13 @@
 #   vendor/opencode/packages/cli/src/services/server-connection.ts
 #                                                              —— --server 模式不再对垫片报版本不匹配
 #                                                                 （垫片答的是 Ante 版本，那行 warning 会常驻首行）
+#   vendor/opencode/packages/tui/src/component/session-frame.tsx
+#                                                              —— sidebar 失焦后 `Ctrl+X Left` 回不到
+#                                                                 composer；sidebar 纳入 pane.focus.left，
+#                                                                 收起 sidebar 时主动 focusSession()
+#   vendor/opencode/packages/tui/src/component/prompt/index.tsx
+#                                                              —— 程序化 PromptRef.submit() 绕过失焦门闩
+#                                                                 （仍尊重权限/表单），--prompt 才能可靠提交
 #
 # 上游更新（git subtree pull ... <ref>，如 `dev` 或某个 `v2.0.x` tag）之后跑一次这个脚本，
 # 然后 antex 用的就是新的。依赖 lock 有变时先 `bun install --frozen-lockfile`（upgrade-upstream.sh 会做）。
