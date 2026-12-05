@@ -2527,6 +2527,22 @@ fn tokens_json_cached(input: u32, output: u32, cache_read: u32, cache_write: u32
             "cache": { "read": cache_read, "write": cache_write } })
 }
 
+/// Ante reports cache counters as options. Android's transcript decoder requires
+/// numbers, so a missing counter must become `0`, never `null`.
+fn usage_tokens_json(
+    input: u32,
+    output: u32,
+    cache_read: Option<u32>,
+    cache_write: Option<u32>,
+) -> Value {
+    tokens_json_cached(
+        input,
+        output,
+        cache_read.unwrap_or(0),
+        cache_write.unwrap_or(0),
+    )
+}
+
 /// Connect to Ante and pump its events into opencode's event shapes.
 ///
 /// One Ante session is mirrored into whichever opencode session the TUI most
@@ -6493,12 +6509,12 @@ fn replay_session(id: &str, handed: &[(String, String)]) -> Vec<Value> {
                 }
             }
             Evt::UsageUpdate { usage, .. } => {
-                let numbers = json!({
-                    "input": usage.input_tokens,
-                    "output": usage.output_tokens,
-                    "reasoning": 0,
-                    "cache": { "read": usage.cache_read_tokens, "write": usage.cache_write_tokens },
-                });
+                let numbers = usage_tokens_json(
+                    usage.input_tokens,
+                    usage.output_tokens,
+                    usage.cache_read_tokens,
+                    usage.cache_write_tokens,
+                );
                 // Ante reports a call between its content and the tools it asked
                 // for, so this is the step's own numbers when a step is open (a
                 // subagent's usage lands later, while the parent's `Agent` tool
@@ -9791,5 +9807,16 @@ mod tests {
         .unwrap();
         assert_eq!(args.port, 42100);
         assert_eq!(args.pair_origins, vec!["http://192.168.1.109:42100"]);
+    }
+
+    #[test]
+    fn missing_cache_counters_serialize_as_zero_not_null() {
+        // Android's `TokensPayload.Cache.read/write` are non-nullable; a null
+        // here makes the whole transcript fail its contract check.
+        let tokens = usage_tokens_json(10, 20, None, Some(7));
+        assert_eq!(tokens["cache"]["read"], json!(0));
+        assert_eq!(tokens["cache"]["write"], json!(7));
+        assert_eq!(tokens["input"], json!(10));
+        assert_eq!(tokens["output"], json!(20));
     }
 }
