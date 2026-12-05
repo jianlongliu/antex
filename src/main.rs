@@ -7378,8 +7378,14 @@ USAGE
   antex                  Start the shim and hand the terminal to the TUI
                          (one command: the shim stops when the TUI exits)
   antex PORT             Same, on PORT (default 41999)
+  antex --session <id> [PORT]
+                         Resume that session (the id the session list shows),
+                         instead of the directory's last one
+  antex --continue [PORT]
+                         Resume the directory's last session (`-c`)
   antex --prompt <text> [PORT]
                          Same, with a first message the TUI submits once ready
+                         (combine with --session/--continue to send into it)
   antex serve [PORT]     Start only the shim, stay in the foreground
   antex pair [PORT]      Print a fresh pairing link and terminal QR from a
                          running serve (default PORT: 42100)
@@ -7392,7 +7398,8 @@ CONNECTING A CLIENT
 
 CLIENT SUBCOMMANDS STAY WITH THE CLIENT
   antex-tui --help       The client this shim hands the terminal to
-                         (upstream opencode v2 CLI). antex forwards only --prompt.
+                         (upstream opencode v2 CLI). antex forwards
+                         --prompt, --session and --continue.
   serve / service / upgrade / uninstall belong to stock opencode: they start
   its server and install its packages, not this shim.
 
@@ -7462,6 +7469,10 @@ struct Args {
     serve_only: bool,
     /// 交给客户端 TUI 的首条消息；模型就绪后自动提交。
     prompt: Option<String>,
+    /// 直接恢复指定会话；值是 TUI 会话列表里的 id。
+    session: Option<String>,
+    /// 恢复当前目录的最后一个会话（客户端 `--continue` / `-c`）。
+    continue_session: bool,
     /// `pair` 子命令：向已运行的 serve 要一张新的配对码/二维码。
     pair: bool,
     pair_url: Option<String>,
@@ -7474,6 +7485,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
         port_explicit: false,
         serve_only: false,
         prompt: None,
+        session: None,
+        continue_session: false,
         pair: false,
         pair_url: None,
     };
@@ -7494,6 +7507,11 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
                 let value = rest.next().ok_or("--prompt needs a prompt")?;
                 parsed.prompt = Some(value);
             }
+            "--session" | "-s" => {
+                let value = rest.next().ok_or("--session needs a session id")?;
+                parsed.session = Some(value);
+            }
+            "--continue" | "-c" => parsed.continue_session = true,
             "--url" => {
                 let value = rest.next().ok_or("--url needs a URL")?;
                 parsed.pair_url = Some(value);
@@ -7515,7 +7533,18 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
     if parsed.serve_only && parsed.prompt.is_some() {
         return Err("--prompt starts the TUI prompt; it cannot be used with `serve`".into());
     }
-    if parsed.pair && (parsed.serve_only || parsed.prompt.is_some()) {
+    if parsed.serve_only && (parsed.session.is_some() || parsed.continue_session) {
+        return Err("--session/--continue start the TUI; they cannot be used with `serve`".into());
+    }
+    if parsed.session.is_some() && parsed.continue_session {
+        return Err("--session and --continue pick different sessions; use one".into());
+    }
+    if parsed.pair
+        && (parsed.serve_only
+            || parsed.prompt.is_some()
+            || parsed.session.is_some()
+            || parsed.continue_session)
+    {
         return Err("`pair` only talks to a running serve; it cannot start one".into());
     }
     if parsed.pair_url.is_some() && !parsed.pair {
@@ -7526,6 +7555,33 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
         parsed.port = 42100;
     }
     Ok(Some(parsed))
+}
+
+/// The arguments the TUI client gets: the shim's URL, the session to open, a
+/// first prompt, then the working directory.
+///
+/// `--session` and `--continue` are the client's own resume switches; the shim
+/// only knows the archive name it stored, so passing them through is what makes
+/// `antex --session <archive>` work after a client crash. They travel before
+/// the positional directory because clap reads that position last.
+fn client_args(args: &Args, port: u16, directory: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let mut out: Vec<std::ffi::OsString> = vec![
+        "--server".into(),
+        format!("http://127.0.0.1:{port}").into(),
+    ];
+    if let Some(session) = &args.session {
+        out.push("--session".into());
+        out.push(session.into());
+    }
+    if args.continue_session {
+        out.push("--continue".into());
+    }
+    if let Some(prompt) = &args.prompt {
+        out.push("--prompt".into());
+        out.push(prompt.into());
+    }
+    out.push(directory.as_os_str().to_os_string());
+    out
 }
 
 /// `antex pair`: ask a running `antex serve` for a fresh code, then print the
@@ -7569,6 +7625,39 @@ async fn pair_command(port: u16, url: Option<String>) -> Result<(), String> {
     }
     print_pairing(code, &origins);
     Ok(())
+}
+
+/// The command that reopens the session the client just left.
+///
+/// `antex --session` takes the name the session list shows, which is Ante's
+/// archive name. The live connection may still be keyed by the client's own id,
+/// so map it back before writing the hint.
+fn resume_hint(store: &Store) -> Option<String> {
+    let live = store.ante.live_id()?;
+    let archive = store.ante.archive_of(&live)?;
+    Some(format!("antex --session {archive}"))
+}
+
+/// Put the resume command on the shell the user lands in after the TUI goes.
+fn print_resume_hint(store: &Store) {
+    if let Some(hint) = resume_hint(store) {
+        log_line(&format!("resume: {hint}"));
+        eprintln!("会话已保存，继续：{hint}");
+    }
+}
+
+/// The shell exit code a child's status maps to (128 + signal for a kill).
+#[cfg(unix)]
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}
+
+#[cfg(not(unix))]
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
 }
 
 #[tokio::main]
@@ -7615,6 +7704,9 @@ async fn main() {
     ante_selfcheck().await;
 
     let store = Store::new();
+    // The router takes `store`, but the exit path still needs to know which
+    // session was live so it can print a resume command.
+    let exit_store = store.clone();
     // Ante is connected lazily at startup; its events feed every opencode
     // session this shim serves.
     tokio::spawn(spawn_ante(store.clone()));
@@ -7854,13 +7946,7 @@ async fn main() {
     // raw mode, and these are the modes worth putting back (see `terminal`).
     let terminal = terminal::Terminal::capture();
     let mut command = std::process::Command::new(&client);
-    command
-        .arg("--server")
-        .arg(format!("http://127.0.0.1:{port}"));
-    if let Some(prompt) = &args.prompt {
-        command.arg("--prompt").arg(prompt);
-    }
-    command.arg(&directory);
+    command.args(client_args(&args, port, &directory));
     // The client must not outlive us: an orphan TUI keeps the terminal in raw
     // mode, where even Ctrl+C produces no signal to get out with.
     terminal::die_with_parent(&mut command);
@@ -7934,20 +8020,31 @@ async fn main() {
             // It restores the terminal itself on a clean exit, but not when it
             // was killed — do it unconditionally, it is a no-op otherwise.
             terminal.restore();
+            log_line(&format!("client exited: {status}"));
+            if status.success() {
+                eprintln!("antex: 客户端已退出。");
+            } else {
+                eprintln!("antex: 客户端异常退出（{status}）。");
+            }
+            print_resume_hint(&exit_store);
             // Hand the pane back before we go. Herdr would clear it anyway once
             // the shell is back, but that takes a second or two.
             herdr::release().await;
-            std::process::exit(status.code().unwrap_or(0))
+            std::process::exit(exit_code(status))
         }
         Ended::Exited(Err(err)) => {
             terminal.restore();
+            log_line(&format!("client wait failed: {err}"));
             eprintln!("opencode 客户端异常退出：{err}");
+            print_resume_hint(&exit_store);
             herdr::release().await;
             std::process::exit(1)
         }
         Ended::Lost(err) => {
             terminal.restore();
+            log_line(&format!("waiting for the client failed: {err}"));
             eprintln!("等客户端退出时出错：{err}");
+            print_resume_hint(&exit_store);
             herdr::release().await;
             std::process::exit(1)
         }
@@ -7956,6 +8053,8 @@ async fn main() {
         Ended::Wedged => {
             log_line(&format!("terminal: 客户端 {} 收到信号后 5s 内没有退出，垫片自己收尾", client.display()));
             terminal.restore();
+            eprintln!("antex: 客户端 5s 内没有退出，垫片自己收尾。");
+            print_resume_hint(&exit_store);
             herdr::release().await;
             std::process::exit(128 + libc::SIGTERM)
         }
@@ -8020,6 +8119,106 @@ mod tests {
             parse_args(vec!["serve".into(), "--prompt".into(), "x".into()]),
             Err(err) if err.contains("serve")
         ));
+    }
+
+    #[test]
+    fn session_and_continue_reach_the_client() {
+        let resumed = parse_args(vec!["--session".into(), "ses_abc".into(), "42000".into()])
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.session.as_deref(), Some("ses_abc"));
+        assert!(!resumed.continue_session);
+        assert_eq!(resumed.port, 42000);
+
+        let short = parse_args(vec!["-s".into(), "ses_short".into()]).unwrap().unwrap();
+        assert_eq!(short.session.as_deref(), Some("ses_short"));
+
+        let continued = parse_args(vec!["--continue".into()]).unwrap().unwrap();
+        assert!(continued.continue_session);
+        assert!(continued.session.is_none());
+
+        let short_continued = parse_args(vec!["-c".into()]).unwrap().unwrap();
+        assert!(short_continued.continue_session);
+    }
+
+    #[test]
+    fn session_flags_are_rejected_where_they_cannot_apply() {
+        assert!(matches!(
+            parse_args(vec!["--session".into()]),
+            Err(err) if err.contains("--session")
+        ));
+        assert!(matches!(
+            parse_args(vec!["serve".into(), "--session".into(), "x".into()]),
+            Err(err) if err.contains("serve")
+        ));
+        assert!(matches!(
+            parse_args(vec!["pair".into(), "--continue".into()]),
+            Err(err) if err.contains("pair")
+        ));
+        assert!(matches!(
+            parse_args(vec![
+                "--session".into(),
+                "x".into(),
+                "--continue".into()
+            ]),
+            Err(err) if err.contains("--session")
+        ));
+    }
+
+    #[test]
+    fn the_client_gets_the_resume_flags_before_the_directory() {
+        let args = parse_args(vec![
+            "--session".into(),
+            "ses_abc".into(),
+            "--prompt".into(),
+            "hello".into(),
+        ])
+        .unwrap()
+        .unwrap();
+        let out: Vec<String> = client_args(&args, 42000, std::path::Path::new("/tmp/x"))
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            out,
+            [
+                "--server",
+                "http://127.0.0.1:42000",
+                "--session",
+                "ses_abc",
+                "--prompt",
+                "hello",
+                "/tmp/x",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_resume_hint_names_antes_archive_not_the_client_id() {
+        let dir = std::env::temp_dir().join(format!("antex-resume-hint-{}", std::process::id()));
+        let archive = "ses_archive_hint";
+        std::fs::create_dir_all(dir.join("sessions").join(archive)).expect("temp session dir");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+        let store = Store::new();
+        *store.ante.live.lock().unwrap() = Some("ses_client_hint".to_string());
+        store
+            .ante
+            .archives
+            .lock()
+            .unwrap()
+            .insert("ses_client_hint".to_string(), archive.to_string());
+        let hint = resume_hint(&store);
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert_eq!(hint.as_deref(), Some("antex --session ses_archive_hint"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

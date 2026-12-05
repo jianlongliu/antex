@@ -271,7 +271,9 @@ antex-tui --server http://127.0.0.1:41999     # terminal B: the client
 | Flag / variable | Meaning |
 | --- | --- |
 | `antex PORT` | Use `PORT` instead of the default `41999` |
-| `antex --prompt <text> [PORT]` | Start the TUI with a first prompt, submitted automatically once the model is ready |
+| `antex --session <id> [PORT]` | Resume that session by id (the id the session list shows), instead of the directory's last one |
+| `antex --continue [PORT]` | Resume the directory's last session (`-c`) |
+| `antex --prompt <text> [PORT]` | Start the TUI with a first prompt, submitted automatically once the model is ready; combine with `--session`/`--continue` to send it into that session |
 | `antex serve [PORT]` | Serve only; do not start the TUI |
 | `antex -v` / `--version` | Print shim, backend and client versions |
 | `antex -h` / `--help` | Usage |
@@ -346,7 +348,9 @@ antex-tui --server http://127.0.0.1:41999     # 终端 B：客户端
 | 参数 / 变量 | 含义 |
 | --- | --- |
 | `antex PORT` | 指定端口（默认 `41999`） |
-| `antex --prompt <文本> [PORT]` | 给 TUI 一条首条消息，模型就绪后自动提交 |
+| `antex --session <id> [PORT]` | 按会话 id 直接恢复（id 就是会话列表里显示的那个），而不是目录里最后一个 |
+| `antex --continue [PORT]` | 恢复当前目录最后一个会话（`-c`） |
+| `antex --prompt <文本> [PORT]` | 给 TUI 一条首条消息，模型就绪后自动提交；可和 `--session`/`--continue` 组合，发进那个会话 |
 | `antex serve [PORT]` | 只起服务，不进 TUI |
 | `antex -v` / `--version` | 打印垫片、后端、客户端三方版本 |
 | `antex -h` / `--help` | 用法 |
