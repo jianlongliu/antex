@@ -949,6 +949,26 @@ fn envelope(data: Value) -> Json<Value> {
     Json(json!({ "location": location(), "data": data }))
 }
 
+/// The directory the client asked about, or the shim's own fallback.
+///
+/// The client caches agent/model/skill catalogs per location and, for resources
+/// without an alias, only reads the key the response names. Answering with
+/// `$HOME` for a session opened in a project directory leaves that location
+/// without an agent, and the composer then refuses every normal prompt.
+fn requested_directory(params: &HashMap<String, String>) -> String {
+    params
+        .get("location[directory]")
+        .or_else(|| params.get("directory"))
+        .filter(|directory| !directory.is_empty())
+        .cloned()
+        .unwrap_or_else(default_directory)
+}
+
+/// The location-scoped envelope: echo the directory the request named.
+fn envelope_at(directory: &str, data: Value) -> Json<Value> {
+    Json(json!({ "location": location_for(directory), "data": data }))
+}
+
 fn uid(prefix: &str) -> String {
     // Monotonic enough for a session/message id; the client only needs stability.
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -4701,8 +4721,14 @@ async fn mcp_resources_empty() -> Json<Value> {
 /// The list is whatever Ante last announced for the live session, so it is empty
 /// until a session has started and warm-up has reported. That is honest: the
 /// shim has no MCP of its own and cannot discover servers outside a session.
-async fn mcp_servers(State(store): State<Store>) -> Json<Value> {
-    envelope(json!(store.ante.announced_mcp()))
+async fn mcp_servers(
+    State(store): State<Store>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    envelope_at(
+        &requested_directory(&params),
+        json!(store.ante.announced_mcp()),
+    )
 }
 
 /// `PUT`/`DELETE /api/experimental/mcp/{server}` and its `connect`/`disconnect`
@@ -5150,7 +5176,7 @@ fn configured_permission_mode() -> String {
     }
 }
 
-async fn agents() -> Json<Value> {
+async fn agents(Query(params): Query<HashMap<String, String>>) -> Json<Value> {
     let configured = configured_permission_mode();
     let (provider, model) = active_model();
     let mut order: Vec<&str> = AGENTS.iter().copied().collect();
@@ -5173,10 +5199,10 @@ async fn agents() -> Json<Value> {
             })
         })
         .collect();
-    envelope(json!(list))
+    envelope_at(&requested_directory(&params), json!(list))
 }
 
-async fn models() -> Json<Value> {
+async fn models(Query(params): Query<HashMap<String, String>>) -> Json<Value> {
     let mut list = catalog_models().await;
     if list.is_empty() {
         // No readable catalog: still show the model Ante is actually on.
@@ -5193,7 +5219,7 @@ async fn models() -> Json<Value> {
             "limit": {},
         }));
     }
-    envelope(json!(list))
+    envelope_at(&requested_directory(&params), json!(list))
 }
 
 /// `GET /api/model/default` — the model a new session starts on.
@@ -5230,7 +5256,7 @@ async fn config_providers() -> Json<Value> {
     envelope(json!({ "providers": [], "default": {} }))
 }
 
-async fn providers() -> Json<Value> {
+async fn providers(Query(params): Query<HashMap<String, String>>) -> Json<Value> {
     let mut list = catalog_providers().await;
     if list.is_empty() {
         let provider = env_or("ANTEX_PROVIDER", PROVIDER);
@@ -5238,7 +5264,7 @@ async fn providers() -> Json<Value> {
             "id": provider, "name": provider, "activation": "auto", "package": provider,
         }));
     }
-    envelope(json!(list))
+    envelope_at(&requested_directory(&params), json!(list))
 }
 
 async fn vcs() -> Json<Value> {
@@ -6961,10 +6987,13 @@ async fn session_stats(
 /// already the set that can actually be invoked (`no_skills`, project scope and
 /// all). The disk is read only before a session has announced anything, which is
 /// the window between opening the TUI and sending the first prompt.
-async fn skills(State(store): State<Store>) -> Json<Value> {
+async fn skills(
+    State(store): State<Store>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Json<Value> {
     let announced = store.ante.announced_skills();
     let list = if announced.is_empty() { disk_skills() } else { announced };
-    envelope(json!(list))
+    envelope_at(&requested_directory(&params), json!(list))
 }
 
 /// Hand the oldest queued prompt to Ante. A queued prompt belongs at the turn
@@ -8270,6 +8299,23 @@ mod tests {
 
         assert_eq!(hint.as_deref(), Some("antex --session ses_archive_hint"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn location_scoped_envelopes_echo_the_requested_directory() {
+        let params = HashMap::from([(
+            "location[directory]".to_string(),
+            "/home/someone/Projects/antex".to_string(),
+        )]);
+        assert_eq!(
+            requested_directory(&params),
+            "/home/someone/Projects/antex"
+        );
+        let body = envelope_at("/home/someone/Projects/antex", json!([])).0;
+        assert_eq!(
+            body["location"]["directory"],
+            json!("/home/someone/Projects/antex")
+        );
     }
 
     #[test]
