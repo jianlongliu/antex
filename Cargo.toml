@@ -15,6 +15,7 @@ base64 = "0.22"
 chrono = "0.4"
 axum = "0.8"
 futures = "0.3"
+getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 # One-command mode ties the client's lifetime to ours (`PR_SET_PDEATHSIG`), so a
 # killed shim cannot leave an orphan TUI owning the terminal. Unix-only, and

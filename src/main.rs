@@ -25,7 +25,12 @@ use ante_sdk::{
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    body::Bytes,
+    extract::{
+        DefaultBodyLimit, Path, Query, State,
+        connect_info::ConnectInfo,
+    },
+    http::{HeaderMap, Method, StatusCode},
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
@@ -73,6 +78,494 @@ static ANTE_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// The URL this instance listens on, set once the port is known (`ServerInfo`
 /// declares `urls`, and the client builds its display address from it).
 static SERVER_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// The host the HTTP listener binds to. `ANTEX_BIND` overrides the local-only
+/// default; a phone needs either this or a proxy that reaches loopback.
+static BIND_HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// A one-time pairing code and the token it grants.
+struct PairingCode {
+    token: String,
+    expires_at: u64,
+}
+
+struct PairingToken {
+    token: String,
+    expires_at: u64,
+}
+
+/// Pairing is opt-in on loopback (set `ANTEX_PAIRING=1`) and on by default when
+/// the listener is exposed, because an unauthenticated LAN listener is worse
+/// than a pairing prompt. The token survives restarts in `~/.ante`.
+struct PairingState {
+    enabled: bool,
+    token: Mutex<Option<PairingToken>>,
+    codes: Mutex<HashMap<String, PairingCode>>,
+}
+
+static PAIRING: std::sync::OnceLock<PairingState> = std::sync::OnceLock::new();
+static AUTH_FALLBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+const PAIRING_CODE_TTL_MS: u64 = 10 * 60 * 1000;
+const PAIRING_TOKEN_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+fn bind_host() -> String {
+    BIND_HOST
+        .get()
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+fn bind_is_loopback() -> bool {
+    matches!(
+        bind_host().as_str(),
+        "127.0.0.1" | "localhost" | "::1" | "[::1]"
+    )
+}
+
+fn pairing_requested() -> bool {
+    match std::env::var("ANTEX_PAIRING") {
+        Ok(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
+        Err(_) => !bind_is_loopback(),
+    }
+}
+
+fn pairing() -> &'static PairingState {
+    PAIRING.get_or_init(PairingState::load)
+}
+
+impl PairingState {
+    fn load() -> Self {
+        let enabled = pairing_requested();
+        let token = if enabled {
+            Some(load_or_create_pairing_token())
+        } else {
+            None
+        };
+        Self {
+            enabled,
+            token: Mutex::new(token),
+            codes: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// A single-use code that expires in ten minutes. The app may race several
+    /// addresses with the same code; only the first redemption wins, as upstream
+    /// does — a lost response means asking for a new code by restarting serve.
+    fn issue_code(&self) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let token = self.current_token()?;
+        let code = random_hex(16);
+        let expires_at = now_ms() as u64 + PAIRING_CODE_TTL_MS;
+        self.codes.lock().ok()?.insert(
+            code.clone(),
+            PairingCode {
+                token,
+                expires_at,
+            },
+        );
+        Some(code)
+    }
+
+    fn redeem(&self, code: &str) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let entry = self.codes.lock().ok()?.remove(code)?;
+        (entry.expires_at > now_ms() as u64).then_some(entry.token)
+    }
+
+    /// The persisted token, rotated when it is close to expiry.
+    fn current_token(&self) -> Option<String> {
+        let mut slot = self.token.lock().ok()?;
+        let now = now_ms() as u64;
+        let expires_soon = slot
+            .as_ref()
+            .map_or(true, |token| token.expires_at <= now + 24 * 60 * 60 * 1000);
+        if expires_soon {
+            let token = new_pairing_token();
+            write_pairing_token(&token);
+            *slot = Some(token);
+        }
+        slot.as_ref().map(|token| token.token.clone())
+    }
+
+    fn accepts(&self, candidate: &str) -> bool {
+        if let Ok(static_token) = std::env::var("ANTEX_TOKEN") {
+            let static_token = static_token.trim();
+            if !static_token.is_empty() && constant_time_eq(static_token, candidate) {
+                return true;
+            }
+        }
+        if !self.enabled {
+            return false;
+        }
+        let now = now_ms() as u64;
+        self.token
+            .lock()
+            .ok()
+            .and_then(|slot| {
+                slot.as_ref().map(|token| {
+                    token.expires_at > now && constant_time_eq(&token.token, candidate)
+                })
+            })
+            .unwrap_or(false)
+    }
+}
+
+fn new_pairing_token() -> PairingToken {
+    PairingToken {
+        token: random_hex(32),
+        expires_at: now_ms() as u64 + pairing_token_ttl_ms(),
+    }
+}
+
+fn pairing_token_ttl_ms() -> u64 {
+    std::env::var("ANTEX_PAIRING_TOKEN_DAYS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|days| *days > 0)
+        .map(|days| days * 24 * 60 * 60 * 1000)
+        .unwrap_or(PAIRING_TOKEN_TTL_MS)
+}
+
+fn pairing_file() -> std::path::PathBuf {
+    ante_home().join(".antex-pairing.json")
+}
+
+fn load_or_create_pairing_token() -> PairingToken {
+    if let Ok(raw) = std::fs::read_to_string(pairing_file())
+        && let Ok(value) = serde_json::from_str::<Value>(&raw)
+        && let Some(token) = value.get("token").and_then(Value::as_str)
+        && let Some(expires_at) = value.get("expires_at").and_then(Value::as_u64)
+        && expires_at > now_ms() as u64 + 24 * 60 * 60 * 1000
+    {
+        return PairingToken {
+            token: token.to_string(),
+            expires_at,
+        };
+    }
+    let token = new_pairing_token();
+    write_pairing_token(&token);
+    token
+}
+
+fn write_pairing_token(token: &PairingToken) {
+    let path = pairing_file();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = json!({ "token": token.token, "expires_at": token.expires_at }).to_string();
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            let _ = file.write_all(body.as_bytes());
+        }
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::fs::write(&path, body);
+    }
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buffer = vec![0u8; bytes];
+    if getrandom::fill(&mut buffer).is_err() {
+        // The OS source is unavailable: a time/pid/counter hash keeps pairing
+        // working instead of taking the process down. This is a fallback, not
+        // the normal path.
+        use sha2::Digest as _;
+        let counter = AUTH_FALLBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let seed = format!("{}-{}-{counter}", now_ms(), std::process::id());
+        let digest = sha2::Sha256::digest(seed.as_bytes());
+        for (index, byte) in buffer.iter_mut().enumerate() {
+            *byte = digest[index % digest.len()];
+        }
+    }
+    buffer.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
+fn auth_required() -> bool {
+    std::env::var("ANTEX_TOKEN")
+        .ok()
+        .filter(|token| !token.trim().is_empty())
+        .is_some()
+        || pairing().enabled()
+}
+
+/// The password half of `Authorization: Basic`, or a bearer token.
+fn header_token(headers: &HeaderMap) -> Option<String> {
+    let value = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .trim();
+    let (scheme, credential) = value.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") {
+        return Some(credential.trim().to_string());
+    }
+    if scheme.eq_ignore_ascii_case("basic") {
+        use base64::Engine as _;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(credential.trim())
+            .ok()?;
+        let text = String::from_utf8(decoded).ok()?;
+        return text
+            .split_once(':')
+            .map(|(_, password)| password.to_string());
+    }
+    None
+}
+
+/// Remote callers need a token when pairing or `ANTEX_TOKEN` is on. Loopback is
+/// exempt so the TUI keeps working without it, and so a proxy that terminates
+/// auth itself (Tailscale Serve, an SSH tunnel) is the boundary there.
+async fn require_auth(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if req.uri().path().starts_with("/auth/connect/") {
+        return next.run(req).await;
+    }
+    if !auth_required() {
+        return next.run(req).await;
+    }
+    let loopback = req
+        .extensions()
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip().is_loopback())
+        .unwrap_or(true);
+    if loopback {
+        return next.run(req).await;
+    }
+    match header_token(req.headers()) {
+        Some(token) if pairing().accepts(&token) => next.run(req).await,
+        _ => (StatusCode::UNAUTHORIZED, "authentication required\n").into_response(),
+    }
+}
+
+/// `GET /auth/connect/{code}` — the pairing route the Android client redeems.
+///
+/// The response is intentionally *not* wrapped in `{data:…}`: the upstream
+/// client decodes `{token, device:{name}}` at the top level.
+async fn auth_connect(Path(code): Path<String>) -> Response {
+    let pairing = pairing();
+    if !pairing.enabled() {
+        return unsupported_route("Pairing is not enabled on this antex instance.");
+    }
+    match pairing.redeem(&code) {
+        Some(token) => Json(json!({
+            "token": token,
+            "device": { "name": hostname() },
+        }))
+        .into_response(),
+        None => (
+            StatusCode::UNAUTHORIZED,
+            "pairing code is invalid or expired\n",
+        )
+            .into_response(),
+    }
+}
+
+fn hostname() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok())
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            let output = std::process::Command::new("hostname").output().ok()?;
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            (!name.is_empty()).then_some(name)
+        })
+        .unwrap_or_else(|| "antex".to_string())
+}
+
+fn origin_for_host(host: &str, port: u16) -> String {
+    let host = host.trim();
+    if host.contains(':') && !host.starts_with('[') {
+        format!("http://[{host}]:{port}")
+    } else {
+        format!("http://{host}:{port}")
+    }
+}
+
+fn is_usable_lan_ipv4(address: std::net::Ipv4Addr) -> bool {
+    !address.is_loopback()
+        && !address.is_link_local()
+        && !address.is_unspecified()
+        && !(address.octets()[0] == 198 && matches!(address.octets()[1], 18 | 19))
+}
+
+/// IPv4 addresses a phone could plausibly dial. The default route is not enough:
+/// a TUN proxy often owns it (`198.18.0.0/15` here), while the real LAN and the
+/// overlay networks sit on other interfaces. Returns private/RFC1918 and CGNAT
+/// (Tailscale/ZeroTier) addresses first, deduplicated.
+fn lan_ips() -> Vec<std::net::Ipv4Addr> {
+    let mut addresses: Vec<std::net::Ipv4Addr> = Vec::new();
+    if let Ok(output) = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show"])
+        .output()
+        && output.status.success()
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let mut fields = line.split_whitespace();
+            while let Some(field) = fields.next() {
+                if field != "inet" {
+                    continue;
+                }
+                if let Some(raw) = fields.next()
+                    && let Some(address) = raw.split('/').next()
+                    && let Ok(address) = address.parse::<std::net::Ipv4Addr>()
+                    && is_usable_lan_ipv4(address)
+                {
+                    addresses.push(address);
+                }
+            }
+        }
+    }
+    if addresses.is_empty()
+        && let Ok(output) = std::process::Command::new("ifconfig").output()
+        && output.status.success()
+    {
+        // macOS/BSD: `inet 192.168.1.5 netmask …`.
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.first() == Some(&"inet")
+                && let Some(raw) = fields.get(1)
+                && let Ok(address) = raw.parse::<std::net::Ipv4Addr>()
+                && is_usable_lan_ipv4(address)
+            {
+                addresses.push(address);
+            }
+        }
+    }
+    if addresses.is_empty()
+        && let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0")
+        && socket.connect("8.8.8.8:80").is_ok()
+        && let Ok(local) = socket.local_addr()
+        && let std::net::IpAddr::V4(address) = local.ip()
+        && is_usable_lan_ipv4(address)
+    {
+        addresses.push(address);
+    }
+    fn rank(address: &std::net::Ipv4Addr) -> u8 {
+        let [first, second, ..] = address.octets();
+        match (first, second) {
+            (192, 168) => 0,
+            (10, _) => 1,
+            (172, 16..=31) => 2,
+            (100, 64..=127) => 3,
+            _ => 4,
+        }
+    }
+    addresses.sort_by_key(|address| (rank(address), address.octets()));
+    addresses.dedup();
+    addresses
+}
+
+fn pairing_origins(port: u16) -> Vec<String> {
+    let mut origins = Vec::new();
+    if let Ok(advertised) = std::env::var("ANTEX_ADVERTISE_URL") {
+        for origin in advertised.split(',') {
+            let origin = origin.trim().trim_end_matches('/');
+            if !origin.is_empty() {
+                origins.push(origin.to_string());
+            }
+        }
+    }
+    let host = bind_host();
+    match host.as_str() {
+        "127.0.0.1" | "localhost" | "::1" | "[::1]" => {}
+        "0.0.0.0" | "::" | "[::]" | "*" => {
+            for address in lan_ips() {
+                origins.push(origin_for_host(&address.to_string(), port));
+            }
+            origins.push(origin_for_host("127.0.0.1", port));
+        }
+        _ => origins.push(origin_for_host(&host, port)),
+    }
+    origins.sort();
+    origins.dedup();
+    if origins.is_empty() {
+        origins.push(origin_for_host("127.0.0.1", port));
+    }
+    origins
+}
+
+fn request_origin(headers: &HeaderMap) -> Option<String> {
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(axum::http::header::HOST))?
+        .to_str()
+        .ok()?
+        .trim();
+    if host.is_empty() {
+        return None;
+    }
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|scheme| !scheme.is_empty())
+        .unwrap_or("http");
+    Some(format!("{scheme}://{host}"))
+}
+
+/// Every origin this request could be reached at: the one it used (which lets a
+/// phone learn the LAN/tailnet address it just dialed), an explicit advertised
+/// URL, and the local fallback. Deduplicated in that order.
+fn advertised_urls(headers: &HeaderMap) -> Vec<String> {
+    let mut urls = Vec::new();
+    if let Ok(advertised) = std::env::var("ANTEX_ADVERTISE_URL") {
+        for url in advertised.split(',') {
+            let url = url.trim().trim_end_matches('/');
+            if !url.is_empty() {
+                urls.push(url.to_string());
+            }
+        }
+    }
+    if let Some(origin) = request_origin(headers) {
+        urls.push(origin);
+    }
+    if let Some(url) = SERVER_URL.get() {
+        urls.push(url.clone());
+    }
+    let mut seen = std::collections::HashSet::new();
+    urls.retain(|url| seen.insert(url.clone()));
+    urls
+}
 /// The pair to fall back on when Ante's own `settings.json` records no
 /// provider/model yet, so the composer still shows something. It has to name an
 /// entry in *your* catalog (provider-scoped), or the first turn comes back as an
@@ -362,9 +855,13 @@ fn now_ms() -> i64 {
 }
 
 fn location() -> Value {
+    location_for(&default_directory())
+}
+
+fn location_for(directory: &str) -> Value {
     json!({
-        "directory": default_directory(),
-        "project": { "id": "prj_shim", "directory": default_directory(), "canonical": default_directory() },
+        "directory": directory,
+        "project": { "id": "prj_shim", "directory": directory, "canonical": directory },
     })
 }
 
@@ -419,6 +916,9 @@ struct Ante {
     /// `Ok`, an `Evt::Error` as `Err`; a dropped sender leaves the caller's
     /// timeout to report it.
     rewind_wait: Arc<Mutex<Option<tokio::sync::oneshot::Sender<Result<(), String>>>>>,
+    /// Who is waiting for `ForkSession`'s new session id. `SessionForked`
+    /// closes it; `Evt::Error` reports the refusal.
+    fork_wait: Arc<Mutex<Option<tokio::sync::oneshot::Sender<Result<String, String>>>>>,
     /// `!command` runs in flight, by the op id Ante will answer with.
     ///
     /// `Op::ShellInput` is answered once, with `Evt::ShellOutput` carrying the
@@ -568,6 +1068,7 @@ impl Ante {
             turning: Arc::new(Mutex::new(HashMap::new())),
             revert: Arc::new(Mutex::new(HashMap::new())),
             rewind_wait: Arc::new(Mutex::new(None)),
+            fork_wait: Arc::new(Mutex::new(None)),
             shells: Arc::new(Mutex::new(HashMap::new())),
             shell_waits: Arc::new(Mutex::new(HashMap::new())),
             active: Arc::new(Mutex::new(None)),
@@ -623,6 +1124,9 @@ impl Ante {
         }
         if let Ok(mut pending) = self.pending.lock() {
             *pending = None;
+        }
+        if let Some(wait) = self.fork_wait.lock().ok().and_then(|mut slot| slot.take()) {
+            let _ = wait.send(Err("Ante connection ended before the fork answered".to_string()));
         }
     }
 
@@ -979,6 +1483,11 @@ struct Store {
     /// — the options live in opencode's *form* prompt — so the call is mirrored
     /// into one and held here until the user picks something.
     forms: Arc<Mutex<HashMap<String, Value>>>,
+    /// The directory a session was created in, keyed by the client's id. Ante
+    /// fixes the cwd at `StartSession`; mobile clients choose it in the new
+    /// session sheet, so the choice has to survive until the first prompt
+    /// actually starts the session.
+    dirs: Arc<Mutex<HashMap<String, String>>>,
     /// Frames fan out to every connected `/api/event` feed.
     events: broadcast::Sender<Value>,
 }
@@ -994,6 +1503,7 @@ impl Store {
             sent: Arc::new(Mutex::new(HashMap::new())),
             delivered: Arc::new(Mutex::new(std::collections::HashSet::new())),
             forms: Arc::new(Mutex::new(HashMap::new())),
+            dirs: Arc::new(Mutex::new(HashMap::new())),
             events,
             ante: Ante::new(),
         }
@@ -1225,6 +1735,40 @@ impl Store {
             .unwrap_or_default()
     }
 
+    /// Every held question, for the server-wide `/api/form` list mobile clients
+    /// read before they know which session to show. Sorted by id so two reads
+    /// of the same state answer in the same order.
+    fn all_forms(&self) -> Vec<Value> {
+        let mut forms: Vec<Value> = self
+            .forms
+            .lock()
+            .map(|forms| forms.values().cloned().collect())
+            .unwrap_or_default();
+        forms.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        forms
+    }
+
+    /// One held question, for `GET …/form/{id}` after a reply whose response
+    /// was lost.
+    fn form(&self, form_id: &str) -> Option<Value> {
+        self.forms.lock().ok()?.get(form_id).cloned()
+    }
+
+    /// Remember the folder a client asked a new session to run in. Ante only
+    /// reads `cwd` at `StartSession`, which happens on the first prompt.
+    fn remember_dir(&self, session: &str, directory: &str) {
+        if directory.is_empty() {
+            return;
+        }
+        if let Ok(mut dirs) = self.dirs.lock() {
+            dirs.insert(session.to_string(), directory.to_string());
+        }
+    }
+
+    fn dir_for(&self, session: &str) -> Option<String> {
+        self.dirs.lock().ok()?.get(session).cloned()
+    }
+
     /// Forget the forms a finished tool call was holding, by the call's id.
     fn drop_tool_forms(&self, session: &str, tool_call: &str) -> Vec<String> {
         let Ok(mut forms) = self.forms.lock() else {
@@ -1408,7 +1952,17 @@ fn loc_plain() -> Value {
     json!({ "directory": default_directory() })
 }
 
-fn session_info(id: &str, title: &str, model: (String, String), variant: &str) -> Value {
+fn loc_for(directory: &str) -> Value {
+    json!({ "directory": directory })
+}
+
+fn session_info_with_dir(
+    id: &str,
+    title: &str,
+    model: (String, String),
+    variant: &str,
+    directory: &str,
+) -> Value {
     json!({
         "id": id,
         "projectID": "prj_shim",
@@ -1418,7 +1972,7 @@ fn session_info(id: &str, title: &str, model: (String, String), variant: &str) -
         "agent": reported_agent(),
         "model": { "id": model.1, "providerID": model.0, "variant": variant },
         "time": { "created": now_ms(), "updated": now_ms(), "idle": now_ms(), "viewed": now_ms() },
-        "location": loc_plain(),
+        "location": loc_for(directory),
         "title": title,
     })
 }
@@ -1642,7 +2196,14 @@ fn log_line(line: &str) {
 }
 
 async fn log_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    log_line(&format!("{} {}", req.method(), req.uri()));
+    // A pairing code is a single-use bearer credential; it must not land in
+    // `/tmp/antex.log` either.
+    let path = if req.uri().path().starts_with("/auth/connect/") {
+        "/auth/connect/<redacted>".to_string()
+    } else {
+        req.uri().to_string()
+    };
+    log_line(&format!("{} {}", req.method(), path));
     next.run(req).await
 }
 
@@ -2418,6 +2979,9 @@ async fn attach_session(
                 provider: Some(provider),
                 model: Some(model),
                 effort,
+                // The mobile new-session sheet's folder choice. Ante fixes this
+                // at start; a session resumed from disk keeps its own cwd.
+                cwd: store.dir_for(id).map(std::path::PathBuf::from),
                 // Ante 0.3's default set is Bash/Read/Write/Edit/Glob/Grep/
                 // WebFetch/Agent/AskUser — `TodoWrite` is not in it, so a
                 // session started without this never offers the model a todo
@@ -3368,6 +3932,10 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                     log_line(&format!("ante: 回溯被拒：{message}"));
                     let _ = wait.send(Err(message.to_string()));
                 }
+                if let Some(wait) = store.ante.fork_wait.lock().ok().and_then(|mut slot| slot.take()) {
+                    log_line(&format!("ante: 分叉被拒：{message}"));
+                    let _ = wait.send(Err(message.to_string()));
+                }
             }
             // The conversation was rewound: Ante keeps the old log lines and
             // appends `SessionRewound` (0.3.5+), so the prompts after the boundary
@@ -3399,6 +3967,20 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         &session,
                     );
                 }
+            }
+            // `ForkSession` answered: the copy is saved but not started. The
+            // HTTP handler waiting for this turns the id into a session row.
+            Evt::SessionForked { forked_from, session_id, .. } => {
+                let forked = session_id.to_string();
+                log_line(&format!("ante: 会话 {forked_from} 分叉为 {forked}"));
+                if let Some(wait) = store.ante.fork_wait.lock().ok().and_then(|mut slot| slot.take()) {
+                    let _ = wait.send(Ok(forked.clone()));
+                }
+                store.publish_durable(
+                    "session.forked",
+                    json!({ "sessionID": forked, "parentID": forked_from.to_string() }),
+                    &forked,
+                );
             }
             // `!command` finished. Ante answers the `ShellInput` once, with the
             // merged result; the request that sent it is waiting on this.
@@ -3624,6 +4206,177 @@ async fn session_compact(
     Ok(Json(json!({ "data": item })))
 }
 
+/// A route the shim knows it cannot serve. A 404 is the client's own
+/// "unsupported" signal; a 200 with an empty body is a lie it acts on.
+fn unsupported_route(message: impl Into<String>) -> Response {
+    (StatusCode::NOT_FOUND, message.into()).into_response()
+}
+
+/// `POST /api/session/{id}/command` — the mobile client's slash commands.
+///
+/// Ante has no general command registry (the TUI expands slash commands in its
+/// own client), so the only one that can be mapped honestly is compaction. The
+/// rest are refused instead of falling through to the old catch-all 200, which
+/// made the phone believe a command ran when nothing happened.
+async fn session_command(
+    State(store): State<Store>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_start_matches('/')
+        .to_string();
+    if name == "compact" {
+        return match session_compact(State(store), Path(id), Some(Json(body))).await {
+            Ok(json) => json.into_response(),
+            Err((status, message)) => (status, message).into_response(),
+        };
+    }
+    unsupported_route(format!(
+        "Command /{name} is not implemented by antex; ask in plain text instead."
+    ))
+}
+
+/// `POST /api/session/{id}/background` — no Ante op moves a running shell to the
+/// background, so refuse it rather than answering 200 and doing nothing.
+async fn session_background(Path(_id): Path<String>) -> Response {
+    unsupported_route("Background shells are not supported by antex.")
+}
+
+/// `/api/experimental/push*` — Ante has no push relay; the mobile client probes
+/// this route and must see a real 404, not an empty success.
+async fn push_unsupported() -> Response {
+    unsupported_route("Push notifications are not supported by antex.")
+}
+
+async fn job_cancel_unsupported(Path(_id): Path<String>) -> Response {
+    unsupported_route("Background jobs are not supported by antex.")
+}
+
+async fn media_unsupported(Path(_id): Path<String>) -> Response {
+    unsupported_route("Server media references are not supported by antex.")
+}
+
+/// `POST /api/session/{id}/fork` — Ante's `ForkSession` on the live session.
+///
+/// Ante forks the conversation it is currently driving; the copy is saved but
+/// not started. The mobile client forks the session it has open, so requiring it
+/// to be the live one is honest: a session that has never been sent to Ante has
+/// nothing to fork from.
+async fn session_fork(
+    State(store): State<Store>,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    if store.ante.busy() {
+        return refused(
+            StatusCode::CONFLICT,
+            "Ante is still working on this session; stop it before forking.".to_string(),
+        );
+    }
+    if store.ante.live_id().as_deref() != Some(id.as_str()) {
+        return refused(
+            StatusCode::CONFLICT,
+            "Send one message in this session before forking it.".to_string(),
+        );
+    }
+    // The desktop/TUI client names a boundary with a message id; Ante wants the
+    // turn id that message started. Only turns this process sent are knowable.
+    let at_message = body
+        .as_ref()
+        .and_then(|Json(value)| value.get("before").or_else(|| value.get("at")))
+        .and_then(Value::as_str)
+        .filter(|message| !message.is_empty());
+    let at = match at_message {
+        Some(message) => match store.ante.turn_of(&id, message).and_then(|turn| turn.parse::<Id>().ok()) {
+            Some(turn) => Some(turn),
+            None => {
+                return refused(
+                    StatusCode::CONFLICT,
+                    format!("Ante cannot fork at {message}: that turn was not sent by this process."),
+                );
+            }
+        },
+        None => None,
+    };
+    let Some(ops) = store.ante.ops.lock().await.clone() else {
+        return refused(
+            StatusCode::CONFLICT,
+            "Ante is not connected right now; try again in a moment.".to_string(),
+        );
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let Ok(mut slot) = store.ante.fork_wait.lock() else {
+            return refused(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not record the fork request.".to_string(),
+            );
+        };
+        if slot.is_some() {
+            return refused(
+                StatusCode::CONFLICT,
+                "Another fork is already waiting for Ante.".to_string(),
+            );
+        }
+        *slot = Some(tx);
+    }
+    if let Err(err) = ops
+        .send(ante_sdk::protocol::op_msg(Op::ForkSession { at }))
+        .await
+    {
+        log_line(&format!("ante: 分叉发送失败：{err}"));
+        store.ante.fork_wait.lock().ok().map(|mut slot| slot.take());
+        return refused(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not reach Ante: {err}"),
+        );
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
+        Ok(Ok(Ok(forked))) => {
+            let directory = store
+                .dir_for(&id)
+                .or_else(|| {
+                    ante_session_info(&id)
+                        .and_then(|info| info["location"]["directory"].as_str().map(str::to_string))
+                })
+                .unwrap_or_else(default_directory);
+            let info = ante_session_info(&forked).unwrap_or_else(|| {
+                session_info_with_dir(
+                    &forked,
+                    "Forked session",
+                    store.current_model(),
+                    &store.shown_variant(),
+                    &directory,
+                )
+            });
+            if let Ok(mut sessions) = store.sessions.lock() {
+                sessions.push(info.clone());
+            }
+            Json(json!({ "data": info })).into_response()
+        }
+        Ok(Ok(Err(message))) => refused(StatusCode::CONFLICT, message),
+        Ok(Err(_)) => refused(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Ante stopped before answering the fork.".to_string(),
+        ),
+        Err(_) => {
+            store.ante.fork_wait.lock().ok().map(|mut slot| slot.take());
+            refused(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Ante did not answer the fork in time.".to_string(),
+            )
+        }
+    }
+}
+
+async fn empty_jobs() -> Json<Value> {
+    envelope(json!([]))
+}
+
 /// The model picker lands here (`{model:{id,providerID,variant}}`); Ante takes
 /// the pair directly, so the switch is real. `variant` is the effort level the
 /// TUI's `/variants` dialog set, and rides along on the same `SessionUpdate`.
@@ -3795,7 +4548,7 @@ async fn session_interrupt(State(store): State<Store>, Path(_id): Path<String>) 
 /// here. What the client (and a human with `curl`) cannot otherwise see is
 /// whether the *backend* is: `ante` carries that, and `healthy` stays true on
 /// purpose, because the client reads it as "is this server usable".
-async fn health(State(store): State<Store>) -> Json<Value> {
+async fn health(State(store): State<Store>, headers: HeaderMap) -> Json<Value> {
     Json(json!({
         "healthy": true,
         // `version` is the Ante backend's — the shim stands in for Ante, so the
@@ -3803,7 +4556,7 @@ async fn health(State(store): State<Store>) -> Json<Value> {
         "version": ANTE_VERSION.get().map(String::as_str).unwrap_or("unknown"),
         "antex": ANTEX_VERSION,
         "pid": std::process::id(),
-        "urls": [SERVER_URL.get().map(String::as_str).unwrap_or("")],
+        "urls": advertised_urls(&headers),
         "paths": { "tmp": std::env::temp_dir().to_string_lossy() },
         // `{connected, state, reason, since, attempt}` — the connection to Ante,
         // which this process reconnects by itself.
@@ -3811,8 +4564,16 @@ async fn health(State(store): State<Store>) -> Json<Value> {
     }))
 }
 
-async fn location_get() -> Json<Value> {
-    Json(location())
+async fn location_get(Query(params): Query<HashMap<String, String>>) -> Json<Value> {
+    let directory = params
+        .get("location[directory]")
+        .or_else(|| params.get("directory"))
+        .map(String::as_str)
+        .filter(|directory| !directory.is_empty());
+    match directory {
+        Some(directory) => Json(location_for(directory)),
+        None => Json(location()),
+    }
 }
 
 /// `@` completion walks the working tree, so this reads the real filesystem —
@@ -4162,7 +4923,66 @@ async fn session_revert_commit(State(store): State<Store>, Path(id): Path<String
         .filter(|value| !value.is_empty())
         .cloned()
         .unwrap_or_else(|| default_directory().to_string());
-    envelope(json!(fs_entries(std::path::Path::new(&base), 500)))
+    let listing = fs_entries(std::path::Path::new(&base), 500);
+    Json(json!({ "location": location_for(&base), "data": listing }))
+}
+
+fn upload_path_allowed(path: &std::path::Path) -> bool {
+    let root = std::env::temp_dir().join("uploads");
+    let has_parent_component = path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir));
+    !has_parent_component && path.starts_with(&root)
+}
+
+/// `POST /api/experimental/fs/write?path=…` — mobile attachments.
+///
+/// The Android composer streams a picked file here before sending the prompt,
+/// then puts the returned absolute path in the message text. Only the upload
+/// directory the shim advertises through `/api/info` (`paths.tmp`) is writable:
+/// a path with `..` or one outside `tmp/uploads` is refused, so the route can
+/// never be turned into an arbitrary file write.
+async fn fs_write(
+    Query(params): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    let Some(raw_path) = params.get("path").filter(|path| !path.is_empty()) else {
+        return bad_request("fs/write needs a path".to_string());
+    };
+    let path = std::path::PathBuf::from(raw_path);
+    if !upload_path_allowed(&path) {
+        return bad_request(format!(
+            "refusing to write outside {}: {}",
+            std::env::temp_dir().join("uploads").display(),
+            path.display()
+        ));
+    }
+    if body.len() > MAX_REQUEST_BYTES {
+        return bad_request(format!(
+            "upload is over {} MB",
+            MAX_REQUEST_BYTES / 1024 / 1024
+        ));
+    }
+    let bytes = body.to_vec();
+    let write_path = path.clone();
+    let written = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        if let Some(parent) = write_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&write_path, &bytes)
+    })
+    .await;
+    match written {
+        Ok(Ok(())) => Json(json!({ "data": { "path": path.to_string_lossy() } })).into_response(),
+        Ok(Err(err)) => {
+            log_line(&format!("fs/write: {} 写入失败：{err}", path.display()));
+            (StatusCode::INTERNAL_SERVER_ERROR, "upload could not be written\n").into_response()
+        }
+        Err(err) => {
+            log_line(&format!("fs/write: 写入任务失败：{err}"));
+            (StatusCode::INTERNAL_SERVER_ERROR, "upload could not be written\n").into_response()
+        }
+    }
 }
 
 /// Depth-limited search so a stray `@` does not walk the whole disk.
@@ -4253,6 +5073,7 @@ fn configured_permission_mode() -> String {
 
 async fn agents() -> Json<Value> {
     let configured = configured_permission_mode();
+    let (provider, model) = active_model();
     let mut order: Vec<&str> = AGENTS.iter().copied().collect();
     order.sort_by_key(|id| if *id == configured { 0 } else { 1 });
     let list: Vec<Value> = order
@@ -4267,10 +5088,9 @@ async fn agents() -> Json<Value> {
                 "hidden": false,
                 "request": { "settings": {}, "headers": {}, "body": {} },
                 "permissions": [{ "action": "*", "resource": "*", "effect": "allow" }],
-                "model": {
-                    "id": env_or("ANTEX_MODEL", MODEL),
-                    "providerID": env_or("ANTEX_PROVIDER", PROVIDER),
-                },
+                // The picker shows the model each agent would use; the compiled
+                // placeholder is in nobody's catalog, so answer the live pair.
+                "model": { "id": model, "providerID": provider },
             })
         })
         .collect();
@@ -4295,6 +5115,31 @@ async fn models() -> Json<Value> {
         }));
     }
     envelope(json!(list))
+}
+
+/// `GET /api/model/default` — the model a new session starts on.
+///
+/// Mobile clients preselect this before the first prompt; older shims had no
+/// route, so their composer opened with no model chip. Ante's active pair is
+/// the honest answer, and the variants are the same ladder `/api/model` reports
+/// for it.
+async fn model_default() -> Json<Value> {
+    let (provider, model) = active_model();
+    Json(json!({
+        "data": {
+            "id": model,
+            "modelID": model,
+            "providerID": provider,
+            "name": model,
+            "capabilities": {},
+            "variants": EFFORT_LADDER.iter().map(|level| json!({ "id": level })).collect::<Vec<_>>(),
+            "time": { "created": now_ms() },
+            "cost": [],
+            "status": "active",
+            "enabled": true,
+            "limit": {},
+        }
+    }))
 }
 
 async fn config() -> Json<Value> {
@@ -4331,6 +5176,20 @@ async fn plugins() -> Json<Value> {
     envelope(json!([]))
 }
 
+/// `/api/form` — the server-wide pending-question list.
+///
+/// The TUI asks per session (`/api/session/{id}/form`), but the Android client's
+/// request dock reads this global route after `form.created` and filters the
+/// rows by its own session family. Serving only the per-session route left that
+/// dock empty, so an `AskUser` call looked like it had no options.
+///
+/// The shim deliberately does not filter by `location[directory]`: Ante is one
+/// backend serving sessions in several folders, and the form's own location is
+/// the shim's default. The client's family filter is the authoritative one.
+async fn forms_all(State(store): State<Store>) -> Json<Value> {
+    Json(json!({ "data": store.all_forms() }))
+}
+
 async fn empty_reads() -> Json<Value> {
     envelope(json!([]))
 }
@@ -4349,9 +5208,15 @@ async fn usage_limits() -> Json<Value> {
 }
 
 /// `/api/session/active` and friends: the client's submit path reads
-/// `.info.project.id`, so a bare empty envelope makes it throw.
-async fn active_session() -> Json<Value> {
-    Json(json!({ "data": {} }))
+/// `.info.project.id`, and the phone's home screen uses the keys to draw live
+/// indicators. The shim drives one session at a time, so that session is the
+/// map's only entry.
+async fn active_session(State(store): State<Store>) -> Json<Value> {
+    let mut data = serde_json::Map::new();
+    if let Some(id) = store.ante.live_id() {
+        data.insert(id, json!({ "type": "root" }));
+    }
+    Json(json!({ "data": data }))
 }
 
 /// The title a rename wrote, and the file it lives in.
@@ -4528,7 +5393,6 @@ fn ante_sessions() -> Vec<Value> {
     // level each).
     let settings = settings();
     let agent = reported_agent();
-    let location = loc_plain();
 
     let mut sessions: Vec<(i64, Value)> = entries
         .into_iter()
@@ -4576,6 +5440,14 @@ fn ante_sessions() -> Vec<Value> {
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| dir.clone());
+            let directory = meta
+                .as_ref()
+                .and_then(|meta| meta.get("dir"))
+                .and_then(Value::as_str)
+                .filter(|directory| !directory.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(default_directory);
+            let updated = session_updated_ms(&dir, created);
             let info = json!({
                 "id": id,
                 "projectID": "prj_shim",
@@ -4590,12 +5462,11 @@ fn ante_sessions() -> Vec<Value> {
                 },
                 "cost": 0,
                 "tokens": tokens,
-                "time": { "created": created, "updated": created },
+                "time": { "created": created, "updated": updated },
                 "title": title,
-                // Same rule as `ante_session_info`: only the shim's own location,
-                // or the client ends up asking about a directory `/api/location`
-                // will never confirm (that is what broke the session picker).
-                "location": location.clone(),
+                // `/api/location` echoes the directory the client asks about,
+                // so real per-session directories are safe to report now.
+                "location": loc_for(&directory),
             });
             Some((created, info))
         })
@@ -4696,12 +5567,78 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
     axum::http::StatusCode::NO_CONTENT.into_response()
 }
 
-async fn sessions_list() -> Json<Value> {
-    Json(json!({ "data": ante_sessions(), "cursor": {} }))
+async fn sessions_list(
+    Query(params): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let mut sessions = ante_sessions();
+    // Search is a title filter, as upstream's `?search=` is.
+    if let Some(search) = params
+        .get("search")
+        .map(|search| search.trim().to_lowercase())
+        .filter(|search| !search.is_empty())
+    {
+        sessions.retain(|session| {
+            session["title"]
+                .as_str()
+                .map(|title| title.to_lowercase().contains(&search))
+                .unwrap_or(false)
+        });
+    }
+    // Ante does not record a parent relationship on disk, so the shim cannot
+    // produce a child list; `parentID=null` (what the home screen asks for) is
+    // every session it knows, and any concrete parent is honestly empty.
+    if params
+        .get("parentID")
+        .map(|parent| !parent.is_empty() && parent != "null")
+        .unwrap_or(false)
+    {
+        sessions.clear();
+    }
+    // Ante has no archive concept either; `archived=true` is empty, `false`
+    // leaves the list alone.
+    if params.get("archived").map(|archived| archived == "true").unwrap_or(false) {
+        sessions.clear();
+    }
+    let ascending = params.get("order").map(|order| order == "asc").unwrap_or(false);
+    if ascending {
+        sessions.reverse();
+    }
+    // Cursors are the last row's id, not an offset: a live list grows at the
+    // newest end, so an offset would skip rows as the conversation moves.
+    if let Some(cursor) = params.get("cursor").filter(|cursor| !cursor.is_empty()) {
+        match sessions.iter().position(|session| session["id"] == cursor.as_str()) {
+            Some(index) => {
+                sessions.drain(..=index);
+            }
+            None => sessions.clear(),
+        }
+    }
+    let limit = params
+        .get("limit")
+        .and_then(|limit| limit.parse::<usize>().ok())
+        .filter(|limit| *limit > 0);
+    let next = if let Some(limit) = limit {
+        if sessions.len() > limit {
+            sessions.truncate(limit);
+            sessions
+                .last()
+                .and_then(|session| session["id"].as_str())
+                .map(str::to_string)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let cursor = next
+        .map(|next| json!({ "next": next }))
+        .unwrap_or_else(|| json!({}));
+    Json(json!({ "data": sessions, "cursor": cursor }))
 }
 
 async fn session_create(
     State(store): State<Store>,
+    Query(params): Query<HashMap<String, String>>,
     body: Option<Json<Value>>,
 ) -> Json<Value> {
     if let Some(path) = std::env::var_os("ANTE_SHIM_TRACE") {
@@ -4770,7 +5707,43 @@ async fn session_create(
             log_line(&format!("session: settings.json 写入失败：{err}"));
         }
     }
-    let info = session_info(&id, "Ante session", store.current_model(), &store.shown_variant());
+    // The mobile new-session sheet picks a folder; Ante reads the cwd at
+    // `StartSession`, which waits for the first prompt. Remember it now so the
+    // session actually starts there, and report it in the create response.
+    let directory = body
+        .as_ref()
+        .and_then(|Json(value)| value.get("location"))
+        .and_then(|location| location.get("directory"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            body.as_ref()
+                .and_then(|Json(value)| value.get("directory"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| params.get("location[directory]").map(String::as_str))
+        .or_else(|| params.get("directory").map(String::as_str))
+        .map(str::to_string)
+        .filter(|directory| !directory.is_empty());
+    let directory = directory.filter(|directory| {
+        let exists = std::path::Path::new(directory).is_dir();
+        if !exists {
+            log_line(&format!(
+                "session: 忽略不存在的目录 {directory}，使用默认目录"
+            ));
+        }
+        exists
+    });
+    if let Some(directory) = &directory {
+        store.remember_dir(&id, directory);
+    }
+    let info_directory = directory.clone().unwrap_or_else(default_directory);
+    let info = session_info_with_dir(
+        &id,
+        "Ante session",
+        store.current_model(),
+        &store.shown_variant(),
+        &info_directory,
+    );
     if let Ok(mut sessions) = store.sessions.lock() {
         sessions.push(info.clone());
     }
@@ -4781,6 +5754,17 @@ async fn session_create(
 fn session_meta(id: &str) -> Option<Value> {
     let raw = std::fs::read_to_string(ante_home().join("sessions").join(id).join("meta.json")).ok()?;
     serde_json::from_str(&raw).ok()
+}
+
+/// The last write to a session's log is the best cheap "updated" timestamp:
+/// Ante only writes `meta.json` at turn end, and the phone sorts by this field.
+fn session_updated_ms(id: &str, created: i64) -> i64 {
+    std::fs::metadata(ante_home().join("sessions").join(id).join("events.jsonl"))
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(created)
 }
 
 /// The pair a session actually ran, as Ante recorded it — not the one Ante is
@@ -4989,6 +5973,13 @@ fn ante_session_info(id: &str) -> Option<Value> {
         .map(|when| when.timestamp_millis())
         .unwrap_or_else(now_ms);
     let usage = meta.get("usage").cloned().unwrap_or_else(|| json!({}));
+    let directory = meta
+        .get("dir")
+        .and_then(Value::as_str)
+        .filter(|directory| !directory.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(default_directory);
+    let updated = session_updated_ms(id, created);
     let title = {
         let derived = derived_title(id);
         if derived == "untitled" { "Ante session".to_string() } else { derived }
@@ -5003,14 +5994,12 @@ fn ante_session_info(id: &str) -> Option<Value> {
             usage.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
             usage.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         ),
-        "time": { "created": created, "updated": created },
+        "time": { "created": created, "updated": updated },
         "title": title,
-        // Ante's own `dir` for the session is NOT what the shim can confirm: this
-        // shim has a single location (`prj_shim` at `default_directory()`, what
-        // `/api/location` answers for every directory). Reporting the real one
-        // made the client ask about a directory it can never resolve — the
-        // session picker then failed outright with "Could not load sessions".
-        "location": loc_plain(),
+        // The real directory, now that `/api/location` echoes whatever
+        // `location[directory]` the client asks about; the old shim answered
+        // only its own default and the picker could not resolve any other.
+        "location": loc_for(&directory),
     }))
 }
 
@@ -5018,7 +6007,16 @@ async fn session_get(State(store): State<Store>, Path(id): Path<String>) -> Json
     let mut info = store
         .session(&id)
         .or_else(|| ante_session_info(&id))
-        .unwrap_or_else(|| session_info(&id, "Ante session", store.current_model(), &store.shown_variant()));
+        .unwrap_or_else(|| {
+            let directory = store.dir_for(&id).unwrap_or_else(default_directory);
+            session_info_with_dir(
+                &id,
+                "Ante session",
+                store.current_model(),
+                &store.shown_variant(),
+                &directory,
+            )
+        });
     // A staged undo lives in this process, and the client only learns about it
     // from the event that announced it — which is gone after a restart. Reporting
     // it here is what keeps `/redo` (and the "N messages will be reverted" strip)
@@ -5519,6 +6517,25 @@ async fn session_messages(
     Json(json!({ "data": data, "cursor": cursor }))
 }
 
+/// `GET /api/session/{id}/message/{messageID}` — one authoritative message.
+///
+/// The Android client reads this after a durable message event settles (and to
+/// reconcile a prompt whose POST answer was lost). The transcript route already
+/// rebuilds every row from Ante's log, so this is the same fold filtered by id;
+/// a missing row is a real 404, never an empty `data`, which the client would
+/// try to decode as a message object.
+async fn session_message(
+    State(store): State<Store>,
+    Path((id, message_id)): Path<(String, String)>,
+) -> Result<Json<Value>, StatusCode> {
+    let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
+    let message = replay_session(&archive, &store.handed())
+        .into_iter()
+        .find(|message| message["id"] == message_id.as_str())
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(json!({ "data": message })))
+}
+
 /// The direction a cursor was minted under, read back from its own text.
 ///
 /// Cursors are `<flag>:<row id>`, where the flag is `d` for newest-first and `a`
@@ -5685,7 +6702,14 @@ async fn session_export(State(store): State<Store>, Path(id): Path<String>) -> J
         .session(&id)
         .or_else(|| ante_session_info(&id))
         .unwrap_or_else(|| {
-            session_info(&id, &derived_title(&archive), store.current_model(), &store.shown_variant())
+            let directory = store.dir_for(&id).unwrap_or_else(default_directory);
+            session_info_with_dir(
+                &id,
+                &derived_title(&archive),
+                store.current_model(),
+                &store.shown_variant(),
+                &directory,
+            )
         });
     let messages = replay_session(&archive, &store.handed());
     Json(json!({ "data": { "info": info, "messages": messages } }))
@@ -6001,6 +7025,22 @@ async fn session_forms(State(store): State<Store>, Path(id): Path<String>) -> Js
     Json(json!({ "data": store.held_forms(&id) }))
 }
 
+/// `GET /api/session/{id}/form/{form_id}` — the form's current state.
+///
+/// The mobile client reads this only after a reply whose response may have been
+/// lost. A form still held is `pending`; one already answered or gone is a 404,
+/// which the client reads as settled rather than retrying a second answer.
+async fn session_form_get(
+    State(store): State<Store>,
+    Path((id, form_id)): Path<(String, String)>,
+) -> Result<Json<Value>, StatusCode> {
+    let form = store.form(&form_id).ok_or(StatusCode::NOT_FOUND)?;
+    if form["sessionID"] != id.as_str() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(json!({ "data": { "state": { "status": "pending" } } })))
+}
+
 /// `DELETE /api/session/{id}/form/{form_id}` — the user dismissed the question.
 /// Nothing goes to Ante: it cannot withdraw the call, and the next message the
 /// user sends settles it either way.
@@ -6277,6 +7317,11 @@ CLIENT SUBCOMMANDS STAY WITH THE CLIENT
 ENVIRONMENT
   ANTE_BIN       Path to the `ante` binary (default: $PATH, then ~/.ante/bin/ante)
   ANTEX_CLIENT   Client to run (default: ~/.local/bin/antex-tui, then opencode2 → opencode)
+  ANTEX_BIND     Address to listen on (default: 127.0.0.1; 0.0.0.0 exposes to the LAN)
+  ANTEX_TOKEN    Optional token remote clients must send (loopback stays exempt)
+  ANTEX_PAIRING  `1` enables one-time pairing codes even on loopback (default: on when exposed)
+  ANTEX_ADVERTISE_URL
+                 Public origin used in pairing links and /api/info (e.g. a Tailscale URL)
 ";
 
 /// The three versions that get confused with each other. `backend` and
@@ -6389,6 +7434,15 @@ async fn main() {
         Some(std::env::temp_dir().join("antex.log"))
     });
 
+    // `ANTEX_BIND=0.0.0.0` (or a LAN/tailnet address) is what lets a phone
+    // reach the shim; the default stays local so existing TUI use is unchanged.
+    let bind_host = std::env::var("ANTEX_BIND")
+        .ok()
+        .map(|host| host.trim().to_string())
+        .filter(|host| !host.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let _ = BIND_HOST.set(bind_host.clone());
+
     // Inside a Herdr pane, report what this pane's agent is doing; elsewhere
     // this is inert (see `mod herdr`). Reports go out with every turn, so
     // there is nothing to set up here.
@@ -6402,12 +7456,13 @@ async fn main() {
     // session this shim serves.
     tokio::spawn(spawn_ante(store.clone()));
     let app = Router::new()
+        .route("/auth/connect/{code}", get(auth_connect))
         .route("/api/health", get(health))
         // `server.info` is what the client's version check calls.
         .route("/api/info", get(health))
         .route("/health", get(health))
         .route("/api/location", get(location_get))
-        .route("/api/form", get(empty_reads))
+        .route("/api/form", get(forms_all))
         .route("/api/shell", get(empty_reads).post(empty_reads))
         .route("/api/reference", get(empty_reads))
         .route("/api/integration", get(integrations::list))
@@ -6438,11 +7493,13 @@ async fn main() {
         )
         .route("/api/fs/list", get(fs_list))
         .route("/api/fs/find", get(fs_find))
+        .route("/api/experimental/fs/write", post(fs_write))
         .route("/api/agent", get(agents))
         .route("/api/config", get(config))
         .route("/api/config/providers", get(config_providers))
         .route("/api/provider", get(providers))
         .route("/api/model", get(models))
+        .route("/api/model/default", get(model_default))
         .route("/api/vcs", get(vcs))
         .route("/api/plugin", get(plugins))
         // The sidebar's quota panel asks over the plugin RPC route: it is the one
@@ -6467,6 +7524,18 @@ async fn main() {
         .route("/api/experimental/migration/v1", get(migration))
         .route("/api/experimental/capabilities", get(empty_reads))
         .route("/api/experimental/usage/limits", get(usage_limits))
+        .route("/api/experimental/job", get(empty_jobs))
+        .route("/api/experimental/job/{id}/cancel", post(job_cancel_unsupported))
+        .route("/api/experimental/push", get(push_unsupported))
+        .route(
+            "/api/experimental/push/device/{id}",
+            axum::routing::put(push_unsupported).delete(push_unsupported),
+        )
+        .route(
+            "/api/experimental/push/device/{id}/session/{session_id}",
+            axum::routing::put(push_unsupported).delete(push_unsupported),
+        )
+        .route("/api/experimental/media/{id}", get(media_unsupported))
         .route("/api/experimental/session/stats", get(session_stats))
         .route("/api/experimental/session/{id}/export", get(session_export))
         .route("/api/session", get(sessions_list).post(session_create))
@@ -6490,6 +7559,7 @@ async fn main() {
         )
         .route("/api/session/{id}/move", post(session_move))
         .route("/api/session/{id}/message", get(session_messages))
+        .route("/api/session/{id}/message/{message_id}", get(session_message))
         .route("/api/session/{id}/prompt", post(session_prompt))
         .route("/api/session/{id}/shell", post(session_shell))
         .route("/api/shell/{id}", get(shell_get))
@@ -6504,15 +7574,22 @@ async fn main() {
             patch(session_inbox_update).delete(session_inbox_cancel),
         )
         .route("/api/session/{id}/form", get(session_forms))
-        .route("/api/session/{id}/form/{form_id}", delete(session_form_cancel))
+        .route(
+            "/api/session/{id}/form/{form_id}",
+            get(session_form_get).delete(session_form_cancel),
+        )
         .route("/api/session/{id}/form/{form_id}/reply", post(session_form_reply))
         .route("/api/session/{id}/model", post(session_model))
         .route("/api/session/{id}/compact", post(session_compact))
+        .route("/api/session/{id}/command", post(session_command))
+        .route("/api/session/{id}/background", post(session_background))
+        .route("/api/session/{id}/fork", post(session_fork))
         .route("/api/session/{id}/agent", post(session_agent))
         .route("/api/session/{id}/view", post(no_content))
         .route("/api/event", get(events))
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .layer(axum::middleware::from_fn(require_auth))
         .layer(axum::middleware::from_fn(log_request))
         .with_state(store);
 
@@ -6522,7 +7599,7 @@ async fn main() {
     let mut bound_port = args.port;
     for offset in 0..20u16 {
         let candidate = args.port.saturating_add(offset);
-        match tokio::net::TcpListener::bind(("127.0.0.1", candidate)).await {
+        match tokio::net::TcpListener::bind((bind_host.as_str(), candidate)).await {
             Ok(l) => {
                 listener = Some(l);
                 bound_port = candidate;
@@ -6536,7 +7613,7 @@ async fn main() {
                 std::process::exit(1);
             }
             Err(err) => {
-                eprintln!("监听 127.0.0.1:{candidate} 失败：{err}");
+                eprintln!("监听 {bind_host}:{candidate} 失败：{err}");
                 std::process::exit(1);
             }
         }
@@ -6550,25 +7627,65 @@ async fn main() {
     let _ = SERVER_URL.set(format!("http://127.0.0.1:{port}"));
     if args.serve_only {
         println!("antex 服务已起在 http://127.0.0.1:{port}");
+        if !bind_is_loopback() {
+            println!("监听 {bind_host}:{port}（手机用这一台机器的 LAN/Tailscale 地址）");
+        }
         println!("客户端这样连：opencode2 --server http://127.0.0.1:{port}");
+        if pairing().enabled() {
+            let origins = pairing_origins(port);
+            if let Some(code) = pairing().issue_code() {
+                println!("手机配对（10 分钟内有效）：");
+                for origin in &origins {
+                    println!("  {origin}/auth/connect/{code}");
+                }
+                println!("在 App 里粘贴上面任意一条；令牌会保存在 ~/.ante/.antex-pairing.json。");
+            }
+            if origins.iter().all(|origin| {
+                origin.contains("127.0.0.1") || origin.contains("localhost") || origin.contains("[::1]")
+            }) {
+                println!("⚠ 配对链接只有回环地址，手机不可达；设置 ANTEX_BIND=0.0.0.0 或 ANTEX_ADVERTISE_URL。");
+            }
+        } else if auth_required() {
+            println!("远程客户端需要 token：Authorization Bearer <ANTEX_TOKEN>（或 Basic opencode:<token>）。");
+        } else if !bind_is_loopback() {
+            println!("⚠ 正在监听非回环地址，但没有 ANTEX_TOKEN / 配对；同网段任何人都能驱动这台机器。");
+        }
         // A manual client misses the override the one-command mode adds, so hand
         // it over as a paste-ready prefix when the user has no opinion of their own.
         if let Some(config) = client_config_from_disk() {
             println!("（贴图预览、标签栏、以及做不了的那些入口与键位，都在这一份里：在前面加上 OPENCODE_CLI_CONFIG_CONTENT='{config}'）");
         }
-        axum::serve(listener, app).await.expect("serve");
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .expect("serve");
         return;
     }
 
     // Default mode: serve in the background, then hand the terminal to the real
     // opencode TUI — one command instead of two.
     tokio::spawn(async move {
-        if let Err(err) = axum::serve(listener, app).await {
+        if let Err(err) = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        {
             eprintln!("antex: 服务结束：{err}");
         }
     });
     if port != args.port {
         println!("port {} is taken, using {port} instead", args.port);
+    }
+    // The TUI owns the terminal here, so pairing links go to `/tmp/antex.log`.
+    if pairing().enabled()
+        && let Some(code) = pairing().issue_code()
+    {
+        for origin in pairing_origins(port) {
+            log_line(&format!("pair: {origin}/auth/connect/{code}"));
+        }
     }
     let directory =
         std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(default_directory()));
@@ -6688,7 +7805,20 @@ async fn main() {
 
 /// Unknown reads answer with the envelope so list-shaped reads do not blow up;
 /// the client's next error names the shape that is actually wanted.
-async fn fallback() -> Response {
+async fn fallback(req: axum::extract::Request) -> Response {
+    // A read nobody implemented can honestly answer "empty": every caller of
+    // these panels treats an empty list as "nothing here". A write cannot: a 200
+    // tells the client it succeeded, and the mobile client then believes a
+    // command, a background move or a push registration actually happened. Keep
+    // the empty read fallback for TUI compatibility, but let unsupported writes
+    // say 404 out loud.
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+        return unsupported_route(format!(
+            "{} {} is not implemented by antex.",
+            req.method(),
+            req.uri().path()
+        ));
+    }
     Json(json!({
         "location": location(),
         "data": [],
@@ -8006,5 +9136,145 @@ mod tests {
         assert!(!home.join(".config/omarchy/hooks/theme-set.d/90-antex-tui").exists());
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn every_held_question_reaches_the_global_form_list() {
+        // The Android request dock reads `/api/form` (all sessions) rather than
+        // the TUI's per-session route. Both forms must be listed, in stable order.
+        let store = Store::new();
+        store.hold_form(json!({ "id": "frm_b", "sessionID": "ses_2" }));
+        store.hold_form(json!({ "id": "frm_a", "sessionID": "ses_1" }));
+        let forms = store.all_forms();
+        assert_eq!(forms.len(), 2);
+        assert_eq!(forms[0]["id"], json!("frm_a"));
+        assert_eq!(forms[1]["id"], json!("frm_b"));
+        assert_eq!(store.held_forms("ses_1").len(), 1, "the per-session read still works");
+    }
+
+    #[test]
+    fn a_held_form_reports_pending_and_a_missing_one_is_404() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let store = Store::new();
+        store.hold_form(json!({
+            "id": "frm_1",
+            "sessionID": "ses_1",
+            "title": "Lunch?",
+            "fields": [],
+        }));
+        let pending = runtime
+            .block_on(session_form_get(
+                State(store.clone()),
+                Path(("ses_1".to_string(), "frm_1".to_string())),
+            ))
+            .expect("held form");
+        assert_eq!(pending.0["data"]["state"]["status"], json!("pending"));
+        let missing = runtime.block_on(session_form_get(
+            State(store),
+            Path(("ses_1".to_string(), "frm_gone".to_string())),
+        ));
+        assert!(missing.is_err());
+    }
+
+    #[test]
+    fn pairing_codes_are_single_use_and_expire() {
+        let state = PairingState {
+            enabled: true,
+            token: Mutex::new(Some(PairingToken {
+                token: "token-1".to_string(),
+                expires_at: now_ms() as u64 + 30 * 24 * 60 * 60 * 1000,
+            })),
+            codes: Mutex::new(HashMap::new()),
+        };
+        let code = state.issue_code().expect("a code");
+        assert_eq!(state.redeem(&code).as_deref(), Some("token-1"));
+        assert_eq!(state.redeem(&code), None, "a code is spent on first use");
+
+        state.codes.lock().unwrap().insert(
+            "expired".to_string(),
+            PairingCode {
+                token: "token-1".to_string(),
+                expires_at: now_ms() as u64 - 1,
+            },
+        );
+        assert_eq!(state.redeem("expired"), None);
+        assert!(state.accepts("token-1"));
+        assert!(!state.accepts("token-2"));
+    }
+
+    #[test]
+    fn authorization_headers_accept_basic_and_bearer() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer secret".parse().unwrap(),
+        );
+        assert_eq!(header_token(&headers).as_deref(), Some("secret"));
+
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode("opencode:pair-token");
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Basic {encoded}").parse().unwrap(),
+        );
+        assert_eq!(header_token(&headers).as_deref(), Some("pair-token"));
+    }
+
+    #[test]
+    fn uploads_stay_inside_the_advertised_tmp_uploads_directory() {
+        let root = std::env::temp_dir().join("uploads");
+        assert!(upload_path_allowed(&root.join("abc/file.txt")));
+        assert!(!upload_path_allowed(&root.join("../escape.txt")));
+        assert!(!upload_path_allowed(std::path::Path::new("/etc/passwd")));
+    }
+
+    #[test]
+    fn location_echoes_the_directory_the_client_asks_about() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let mut query = HashMap::new();
+        query.insert("location[directory]".to_string(), "/tmp/project".to_string());
+        let answer = runtime.block_on(location_get(Query(query)));
+        assert_eq!(answer.0["directory"], json!("/tmp/project"));
+        assert_eq!(answer.0["project"]["canonical"], json!("/tmp/project"));
+    }
+
+    #[test]
+    fn info_reports_the_host_the_client_used() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::HOST,
+            "10.0.0.5:42100".parse().unwrap(),
+        );
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        let store = Store::new();
+        let answer = runtime.block_on(health(State(store), headers));
+        let urls = answer.0["urls"].as_array().expect("urls");
+        assert!(
+            urls.iter().any(|url| url == "https://10.0.0.5:42100"),
+            "{urls:?}"
+        );
+    }
+
+    #[test]
+    fn the_default_model_answers_in_the_catalog_shape() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let answer = runtime.block_on(model_default());
+        assert_eq!(answer.0["data"]["enabled"], json!(true));
+        assert_eq!(answer.0["data"]["status"], json!("active"));
+        assert!(answer.0["data"]["modelID"].is_string());
+        assert!(answer.0["data"]["variants"].is_array());
     }
 }

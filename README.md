@@ -290,6 +290,25 @@ antex-tui --server http://127.0.0.1:41999     # terminal B: the client
   terminal; the TUI owns it next.
 - **Remote use needs a tty:** `ssh -t <host> '~/.local/bin/antex'`.
 
+### Android client
+
+The official Android app (`ai.opencode.mobilecode`) speaks the same v2 HTTP/SSE API, so it can use the shim without client changes. Expose the listener and enable pairing:
+
+```sh
+ANTEX_BIND=0.0.0.0 ANTEX_PAIRING=1 antex serve 41999
+```
+
+The shim prints one pairing URL for each reachable LAN/overlay address. Paste one into the app (Add Server → paste pairing link), or enter the address manually and use the token from `$ANTE_HOME/.antex-pairing.json` as the password. A code is single-use and expires after ten minutes; the token survives restarts. `ANTEX_TOKEN` sets a fixed token instead of pairing. Plain HTTP is accepted only on private/overlay networks; use HTTPS or a Tailscale Serve front end elsewhere.
+
+Behind Tailscale Serve, keep the shim on loopback and advertise the HTTPS origin:
+
+```sh
+ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
+tailscale serve --bg http://127.0.0.1:41999
+```
+
+Limitations: one client and one live session at a time (do not point the TUI and phone at the same shim); in-session `/cd`, background shells, server media references and slash commands other than `/compact` are unsupported; `/fork` works for the current conversation or a boundary sent by this process. AskUser forms, permissions, session folders and file uploads (`$TMPDIR/uploads`) work.
+
 ## 使用
 
 一条命令——**起服务并直接进 TUI，退出时服务一起停**：
@@ -319,6 +338,25 @@ antex-tui --server http://127.0.0.1:41999     # 终端 B：客户端
 - **日志。** 一体化模式写 `/tmp/antex.log`（macOS 是 `$TMPDIR/antex.log`），写 stdout 会糊在 TUI 上；`serve` 模式仍打在 stdout。
 - **启动自检。** 找不到 `ante` 直接退出，不留一个「消息全石沉大海」的 TUI。`ante --version` 与编进二进制的 `ante-sdk` **不在同一版本系列**（前两段，如 `0.3.x`）才在日志里写一行警告——Ante 与它发的 sdk 从来不同步，比全等会每次启动都误报。自检结果只进日志，不打印到终端。
 - **远程使用要带 `-t`**（TUI 要 tty）：`ssh -t <主机> '~/.local/bin/antex'`。
+
+### Android 客户端
+
+官方 Android App（`ai.opencode.mobilecode`）走同一套 v2 HTTP/SSE 协议，不需要改客户端。把监听地址开放并启用配对：
+
+```sh
+ANTEX_BIND=0.0.0.0 ANTEX_PAIRING=1 antex serve 41999
+```
+
+启动时会为每个可达的局域网/ Overlay 地址打印一条配对链接。在 App 的 Add Server 里粘贴任意一条，或手动填地址、把 `$ANTE_HOME/.antex-pairing.json` 里的 token 当密码。配对码单次有效、十分钟过期；token 重启后复用。想用固定 token 就设 `ANTEX_TOKEN`，不启用配对。明文 HTTP 只允许私网/Overlay 地址；公网入口请用 HTTPS 或 Tailscale Serve。
+
+走 Tailscale Serve 时，让垫片留在回环地址，只对外宣告 HTTPS origin：
+
+```sh
+ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
+tailscale serve --bg http://127.0.0.1:41999
+```
+
+限制：同一时间只能接一个客户端、一条 live 会话（不要把 TUI 和手机同时指到同一个垫片）；会话内 `/cd`、后台 shell、服务端 media 引用、除 `/compact` 外的 slash 命令不支持；`/fork` 只支持当前会话或本进程发送过的边界。AskUser 表单、审批、会话目录和附件上传（`$TMPDIR/uploads`）可用。
 
 ---
 
@@ -625,7 +663,9 @@ Real data stream · sessions (list/resume/continue/delete/transcript rebuild) ·
 throughput · effort levels · `/connect` · model and provider lists · quota sidebar · todos · image paste ·
 reconnect and session repair · terminal restoration · `/compact` `/rename` `/copy` `/export` `/stats`
 `/skills` · undo/redo · `!` commands · MCP servers · model picker · `shift+tab` permission modes ·
-`@` file completion · Herdr status reporting · startup self-check · dual-platform packaging.
+`@` file completion · Herdr status reporting · startup self-check · dual-platform packaging ·
+Android client (pairing, token auth, AskUser forms, uploads, session folders) · `/fork` (current
+conversation, or a boundary sent by this process).
 
 ## 已完成
 
@@ -634,7 +674,8 @@ reconnect and session repair · terminal restoration · `/compact` `/rename` `/c
 真数据流 · 会话（列表/恢复/继续/删除/转录重建）· 插嘴与排队 · 输出速率 · 思考档位 · `/connect` ·
 模型与供应商列表 · 侧栏额度面板 · 待办 · 贴图 · 断线重连与会话修复 · 终端还原 ·
 `/compact` `/rename` `/copy` `/export` `/stats` `/skills` · 回溯 · `!` 命令 · MCP 服务器 ·
-模型选择 · `shift+tab` 权限模式 · `@` 文件补全 · Herdr 状态上报 · 启动自检 · 双平台打包。
+模型选择 · `shift+tab` 权限模式 · `@` 文件补全 · Herdr 状态上报 · 启动自检 · 双平台打包 ·
+Android 客户端（配对、token 鉴权、AskUser 表单、附件上传、会话目录）· `/fork`（当前会话，或本进程发送过的边界）。
 
 ---
 
@@ -643,12 +684,9 @@ reconnect and session repair · terminal restoration · `/compact` `/rename` `/c
 Reachable but not built yet.
 
 - **In-session `/cd`** — Ante fixes a session's directory at `SessionRequest.cwd`; `SessionUpdate` has no
-  field for it. The shim answers `400` with an explanation and the TUI shows it as a toast. `/cd` before
-  a session exists is pure client behaviour and works normally. The fallback — reopening a session in a
-  new directory — loses history and adds a row to the session list.
-- **`/fork`** — Ante already has `Op::ForkSession` / `Evt::SessionForked` (plus `SessionInfo.forked_from`).
-  The client calls `POST /api/session/{id}/fork` with a `before` boundary, which maps onto the op's `at`.
-  The forked session does not auto-start, and the UI has to navigate to it.
+  field for it. New sessions can choose their folder (the Android project sheet does), but changing it
+  inside a running session is not possible; the shim answers `400` with an explanation and the TUI shows
+  it as a toast. `/cd` before a session exists is pure client behaviour and works normally.
 - **Real session tabs** — the blocker is upstream: it needs the server to drive several sessions at once
   while the shim holds a single Ante connection. Verify Ante can do that before touching the shim.
 
@@ -656,8 +694,7 @@ Reachable but not built yet.
 
 做得到、还没做。
 
-- **会话内 `/cd`** —— Ante 的目录在建会话时由 `SessionRequest.cwd` 定死，`SessionUpdate` 里没有这个字段。垫片回 `400` + 说明，TUI 原样弹在 toast 里；**没开会话时**的 `/cd` 是纯客户端行为，照常可用。退一步的「按新目录重开会话」会丢历史、会话列表多一行。
-- **`/fork`** —— Ante 已有 `Op::ForkSession` / `Evt::SessionForked`（附带 `SessionInfo.forked_from`）。客户端走 `POST /api/session/{id}/fork`（`before` ＝ 从哪条输入切），对应 op 的 `at`；fork 出来的是**新会话、不自动开始**，界面要跳到它。
+- **会话内 `/cd`** —— Ante 的目录在建会话时由 `SessionRequest.cwd` 定死，`SessionUpdate` 里没有这个字段。新会话可以选目录（Android 的 Project 选择器已接），但运行中的会话改不了；垫片回 `400` + 说明，TUI 原样弹在 toast 里。**没开会话时**的 `/cd` 是纯客户端行为，照常可用。
 - **真多标签** —— 卡在上游：要服务端同时驱动多条会话，而垫片只有一条 Ante 连接。先验证 Ante 侧能否并发驱动，再谈垫片改造。
 
 ---
