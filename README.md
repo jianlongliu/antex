@@ -315,9 +315,10 @@ Ask the running service for a fresh link and terminal QR (the QR carries `{"code
 ```sh
 antex pair              # packaged service, port 42100
 antex pair 41999        # a manually started serve
+antex pair --origin http://192.168.1.109:42100   # QR/links for one address only
 ```
 
-`ANTEX_PAIR_URL=https://<host>` points `antex pair` at a different base URL.
+`ANTEX_PAIR_URL=https://<host>` points `antex pair` at a different base URL; `ANTEX_PAIR_ORIGIN` (comma-separated) sets the QR addresses when `--origin` is not given.
 
 The shim prints one pairing URL for each reachable LAN/overlay address. Paste one into the app (Add Server → paste pairing link), or enter the address manually and use the token from `$ANTE_HOME/.antex-pairing.json` as the password. A code is single-use and expires after ten minutes; the token survives restarts. `ANTEX_TOKEN` sets a fixed token instead of pairing. Plain HTTP is accepted only on private/overlay networks; use HTTPS or a Tailscale Serve front end elsewhere.
 
@@ -385,9 +386,10 @@ journalctl --user -u antex -n 12 --no-pager   # 启动时的配对链接
 ```sh
 antex pair              # 包里的服务，端口 42100
 antex pair 41999        # 手动起的 serve
+antex pair --origin http://192.168.1.109:42100   # 只把这一条放进链接/二维码
 ```
 
-`ANTEX_PAIR_URL=https://<host>` 可让 `antex pair` 连别的地址。
+`ANTEX_PAIR_URL=https://<host>` 可让 `antex pair` 连别的地址；`--origin` 省略时用 `ANTEX_PAIR_ORIGIN`（逗号分隔）选 QR 里的地址。
 
 启动时会为每个可达的局域网/ Overlay 地址打印一条配对链接。在 App 的 Add Server 里粘贴任意一条，或手动填地址、把 `$ANTE_HOME/.antex-pairing.json` 里的 token 当密码。配对码单次有效、十分钟过期；token 重启后复用。想用固定 token 就设 `ANTEX_TOKEN`，不启用配对。明文 HTTP 只允许私网/Overlay 地址；公网入口请用 HTTPS 或 Tailscale Serve。
 

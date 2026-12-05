@@ -191,9 +191,12 @@ systemctl --user disable --now antex.service
 `antex pair`（默认端口 42100，也可 `antex pair <PORT>` 或设
 `ANTEX_PAIR_URL`）。命令请求 `GET /api/experimental/pairing`：这个路由只接受
 loopback 客户端，向当前进程要一张新码，打印链接和二维码；二维码内容是
-`{"code","urls"}`，排除回环地址，App 的扫码器直接认。配对码单次有效、十分钟
-过期；token 保存在 `$ANTE_HOME/.antex-pairing.json`（0600），服务重启后继续
-有效，已配过的客户端不用重配。
+`{"code","urls"}`，排除回环地址，App 的扫码器直接认。要给特定网络生成码，用
+`antex pair --origin http://<host>:<port>`（可重复），或设
+`ANTEX_PAIR_ORIGIN`（逗号分隔）；CLI 优先于环境变量，环境变量优先于服务端
+返回的全部地址。配对码单次有效、十分钟过期；token 保存在
+`$ANTE_HOME/.antex-pairing.json`（0600），服务重启后继续有效，已配过的客户端
+不用重配。
 
 **边界。** unit 只装 Linux 的 systemd user 版本，macOS 没有 systemd，仍用
 `antex serve` 或 launchd；从源码安装时把 `packaging/antex.service` 复制到

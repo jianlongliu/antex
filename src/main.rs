@@ -7387,8 +7387,10 @@ USAGE
                          Same, with a first message the TUI submits once ready
                          (combine with --session/--continue to send into it)
   antex serve [PORT]     Start only the shim, stay in the foreground
-  antex pair [PORT]      Print a fresh pairing link and terminal QR from a
-                         running serve (default PORT: 42100)
+  antex pair [PORT] [--origin URL]
+                         Print a fresh pairing link and terminal QR from a
+                         running serve (default PORT: 42100); repeat --origin
+                         to choose the addresses in the QR
   antex -h | --help      Show this help
   antex -v | --version   Show backend, client and shim versions
 
@@ -7410,6 +7412,8 @@ ENVIRONMENT
   ANTEX_TOKEN    Optional token remote clients must send (loopback stays exempt)
   ANTEX_PAIRING  `1` enables one-time pairing codes even on loopback (default: on when exposed)
   ANTEX_PAIR_URL Base URL `antex pair` talks to (default: http://127.0.0.1:<PORT>)
+  ANTEX_PAIR_ORIGIN
+                 Comma-separated origins for the QR/links (e.g. the LAN URL only)
   ANTEX_ADVERTISE_URL
                  Public origin used in pairing links and /api/info (e.g. a Tailscale URL)
 ";
@@ -7476,6 +7480,8 @@ struct Args {
     /// `pair` 子命令：向已运行的 serve 要一张新的配对码/二维码。
     pair: bool,
     pair_url: Option<String>,
+    /// `pair --origin`：只把这些 origin 放进链接和二维码（可重复）。
+    pair_origins: Vec<String>,
 }
 
 /// `Ok(Some(args))` 正常，`Ok(None)` 已打印帮助并应退出，`Err` 是用法错误。
@@ -7489,6 +7495,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
         continue_session: false,
         pair: false,
         pair_url: None,
+        pair_origins: Vec::new(),
     };
     let mut rest = args.into_iter();
     while let Some(arg) = rest.next() {
@@ -7515,6 +7522,10 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
             "--url" => {
                 let value = rest.next().ok_or("--url needs a URL")?;
                 parsed.pair_url = Some(value);
+            }
+            "--origin" => {
+                let value = rest.next().ok_or("--origin needs a URL")?;
+                parsed.pair_origins.push(value);
             }
             "--port" => {
                 let value = rest.next().ok_or("--port needs a port number")?;
@@ -7549,6 +7560,9 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
     }
     if parsed.pair_url.is_some() && !parsed.pair {
         return Err("--url only applies to `pair`".into());
+    }
+    if !parsed.pair_origins.is_empty() && !parsed.pair {
+        return Err("--origin only applies to `pair`".into());
     }
     if parsed.pair && !parsed.port_explicit {
         // The packaged user unit listens here, not on the TUI's 41999.
@@ -7587,7 +7601,46 @@ fn client_args(args: &Args, port: u16, directory: &std::path::Path) -> Vec<std::
 /// `antex pair`: ask a running `antex serve` for a fresh code, then print the
 /// links and a terminal QR. This is the daemon-friendly form — no service
 /// restart needed, and the startup journal is only a fallback.
-async fn pair_command(port: u16, url: Option<String>) -> Result<(), String> {
+/// The origins a pairing QR/links may use. CLI `--origin` wins over the
+/// environment, which wins over every address the service reports. This is what
+/// lets a phone on Wi-Fi ignore a broken ZeroTier/Tailscale route.
+fn selected_pair_origins(served: &[String], cli: &[String]) -> Result<Vec<String>, String> {
+    let from_env: Vec<String> = std::env::var("ANTEX_PAIR_ORIGIN")
+        .ok()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|origin| !origin.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut origins = if !cli.is_empty() {
+        cli.to_vec()
+    } else if !from_env.is_empty() {
+        from_env
+    } else {
+        served.to_vec()
+    };
+    let mut seen = std::collections::HashSet::new();
+    origins.retain_mut(|origin| {
+        *origin = origin.trim().trim_end_matches('/').to_string();
+        !origin.is_empty()
+            && (origin.starts_with("http://") || origin.starts_with("https://"))
+            && seen.insert(origin.clone())
+    });
+    if origins.is_empty() {
+        return Err("no pairing origin: pass --origin http://<host>:<port>".to_string());
+    }
+    Ok(origins)
+}
+
+async fn pair_command(
+    port: u16,
+    url: Option<String>,
+    chosen_origins: Vec<String>,
+) -> Result<(), String> {
     let base = url
         .or_else(|| std::env::var("ANTEX_PAIR_URL").ok())
         .filter(|base| !base.trim().is_empty())
@@ -7612,7 +7665,7 @@ async fn pair_command(port: u16, url: Option<String>) -> Result<(), String> {
     let code = value["code"]
         .as_str()
         .ok_or_else(|| "pairing response has no code".to_string())?;
-    let origins: Vec<String> = value["urls"]
+    let served: Vec<String> = value["urls"]
         .as_array()
         .map(|urls| {
             urls.iter()
@@ -7620,9 +7673,7 @@ async fn pair_command(port: u16, url: Option<String>) -> Result<(), String> {
                 .collect()
         })
         .unwrap_or_default();
-    if origins.is_empty() {
-        return Err("pairing response has no addresses".to_string());
-    }
+    let origins = selected_pair_origins(&served, &chosen_origins)?;
     print_pairing(code, &origins);
     Ok(())
 }
@@ -7671,7 +7722,7 @@ async fn main() {
         }
     };
     if args.pair {
-        if let Err(err) = pair_command(args.port, args.pair_url).await {
+        if let Err(err) = pair_command(args.port, args.pair_url, args.pair_origins).await {
             eprintln!("error: {err}");
             std::process::exit(1);
         }
@@ -9669,5 +9720,30 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(explicit.port, 41999);
+    }
+
+    #[test]
+    fn pair_origin_can_narrow_the_qr_to_one_network() {
+        let served = vec![
+            "http://10.251.143.20:42100".to_string(),
+            "http://192.168.1.109:42100".to_string(),
+        ];
+        let chosen = selected_pair_origins(
+            &served,
+            &["http://192.168.1.109:42100/".to_string()],
+        )
+        .expect("one origin");
+        assert_eq!(chosen, vec!["http://192.168.1.109:42100"]);
+        assert!(selected_pair_origins(&served, &["192.168.1.109:42100".to_string()]).is_err());
+
+        let args = parse_args(vec![
+            "pair".to_string(),
+            "--origin".to_string(),
+            "http://192.168.1.109:42100".to_string(),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(args.port, 42100);
+        assert_eq!(args.pair_origins, vec!["http://192.168.1.109:42100"]);
     }
 }
