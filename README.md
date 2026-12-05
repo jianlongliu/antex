@@ -30,6 +30,7 @@ Interface, theme and keybindings come from OpenTUI; every byte of data comes fro
 | --- | --- |
 | [What it is](#what-it-is) | [这是什么](#%E8%BF%99%E6%98%AF%E4%BB%80%E4%B9%88) |
 | [Features](#features) | [功能](#%E5%8A%9F%E8%83%BD) |
+| [Mobile](#mobile--%E6%89%8B%E6%9C%BA) | [手机](#mobile--%E6%89%8B%E6%9C%BA) |
 | [Privacy and telemetry](#privacy-and-telemetry) | [隐私与遥测](#%E9%9A%90%E7%A7%81%E4%B8%8E%E9%81%A5%E6%B5%8B) |
 | [Requirements](#requirements) | [环境要求](#%E7%8E%AF%E5%A2%83%E8%A6%81%E6%B1%82) |
 | [Installation](#installation) | [安装](#%E5%AE%89%E8%A3%85) |
@@ -98,11 +99,24 @@ Per-feature implementation notes and verification steps live in [`docs/implement
 | **Terminal is never held hostage** | Catchable signals are forwarded to the client, which restores raw mode. On Linux the client is bound with `PR_SET_PDEATHSIG`, so even `SIGKILL` is survivable (macOS lacks this mechanism and can still orphan) |
 | **Common commands** | `/compact`, `/rename`, `/copy`, `/export`, `/stats`, `/skills` — all backed by real Ante data |
 | **Interactions** | Model picker, `shift+tab` permission mode, `@` file completion, Herdr status reporting, full boot API. Multi-tab is temporarily disabled (`tabs.mode = "off"`) |
+| **Phone client** | The official OpenCode Android app pairs over QR and shares the same live session: prompts, approvals, AskUser forms, attachments, session folders. Token auth; no antex account or relay. Verified on a Pixel 9 Pro XL / Android 17 |
 | **Undo / redo** (`/undo`, `/redo`) | Wired to `Op::RewindSession`. Ante really rewrites its own `events.jsonl` and `meta.json` — this is not a UI overlay |
 | **`!` commands** | Run a shell command from the composer; output and exit code land in the transcript. Backed by `Op::ShellInput`, one request per `ShellOutput` |
 | **MCP servers** (`/mcps`) | Configured in `~/.ante/settings.json` (`mcp_servers`), empty until the first prompt, and **cannot be started/stopped from the UI** — Ante has no runtime switch |
 | **Subagent progress** | While an `Agent` call runs, the block shows the last line the subagent said, fed by Ante's live `Evt::ToolUpdate`. The line stays after the call ends — a fast subagent emits it and its result in the same tick |
 | **No fake doors** | Concepts Ante lacks (LSP, VCS, terminals, subagent sessions) are removed from the UI rather than left as dead entries |
+
+## Mobile / 手机
+
+antex 新增远程手机连接：官方 OpenCode Android App（`ai.opencode.mobilecode`）可以连接同一个常驻 `42100` server，和 TUI 共用同一条 live Ante 会话。手机端支持发消息、流式输出、工具审批、AskUser、附件和会话目录；二维码配对，token 持久化，直连 LAN / Tailscale / ZeroTier，无 antex 账号或中转。
+
+```sh
+antex                    # TUI client; starts/attaches to the 42100 service
+# in the TUI: /pair      # show the pairing QR for the Android app
+antex pair --origin http://<host>:42100   # or print links/QR from the CLI
+```
+
+TUI 和手机打开同一条会话时实时同步；完整设置、网络、安全和限制见 [`docs/mobile.md`](docs/mobile.md) 与 [Android client](#android-client)。
 
 ## Privacy and telemetry
 
@@ -137,6 +151,7 @@ yourself. `ante rage` is a manual, redacted bug-report bundle, not automatic tel
 | **终端不会被占住** | 一体化模式下垫片或客户端死掉，终端都会回到可用 shell。可捕获信号由垫片转给客户端；Linux 上另用 `PR_SET_PDEATHSIG` 兜住 `SIGKILL`（**macOS 没有这个机制，仍会留孤儿**） |
 | **常用命令** | `/compact`、`/rename`、`/copy`、`/export`、`/stats`、`/skills`——全部有真接口 |
 | **交互** | 模型选择、`shift+tab` 权限模式、`@` 文件补全、Herdr 状态上报、boot 接口全套。多标签**临时**关掉（`tabs.mode = "off"`） |
+| **手机客户端** | 官方 OpenCode Android App 扫码配对，共用同一条 live 会话：发消息、审批、AskUser、附件、会话目录。token 鉴权；无 antex 账号/中转。已在 Pixel 9 Pro XL / Android 17 实测 |
 | **回溯**（`/undo`、`/redo`） | 接到 Ante 的 `Op::RewindSession`。**Ante 会改写自己的 `events.jsonl` 与 `meta.json`**，不是前端遮一层 |
 | **`!` 命令** | composer 里 `!cmd` 直接跑 shell，输出与退出码进转录，走 `Op::ShellInput`，一个请求换一个 `ShellOutput` |
 | **MCP 服务器**（`/mcps`） | 配在 `~/.ante/settings.json` 的 `mcp_servers`，**第一个提示词之前列表是空的**，面板里**不能启停**——Ante 没有运行时开关 |
@@ -307,7 +322,7 @@ Ask the running service for a fresh link and terminal QR (the QR carries `{"code
 ```sh
 antex pair              # packaged service, port 42100
 antex pair 41999        # a manually started serve
-antex pair --origin http://192.168.1.109:42100   # QR/links for one address only
+antex pair --origin http://<host>:42100   # QR/links for one address only
 ```
 
 `ANTEX_PAIR_URL=https://<host>` points `antex pair` at a different base URL; `ANTEX_PAIR_ORIGIN` (comma-separated) sets the QR addresses when `--origin` is not given. The TUI's `/pair` command calls the same `POST /api/pair` route; `antex pair` is its CLI equivalent.
@@ -373,7 +388,7 @@ journalctl --user -u antex -n 12 --no-pager   # 启动时的配对链接
 ```sh
 antex pair              # 包里的服务，端口 42100
 antex pair 41999        # 手动起的 serve
-antex pair --origin http://192.168.1.109:42100   # 只把这一条放进链接/二维码
+antex pair --origin http://<host>:42100   # 只把这一条放进链接/二维码
 ```
 
 `ANTEX_PAIR_URL=https://<host>` 可让 `antex pair` 连别的地址；`--origin` 省略时用 `ANTEX_PAIR_ORIGIN`（逗号分隔）选 QR 里的地址。TUI 里的 `/pair` 走同一条 `POST /api/pair`，`antex pair` 是命令行等价物。

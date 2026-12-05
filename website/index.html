@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>antex — 两条线，一个换乘站</title>
-  <meta name="description" content="antex 让 opencode 的 TUI 直接驱动 Ante：一个 Rust 垫片实现 opencode v2 协议，界面来自 OpenTUI，数据全部来自 Ante。">
+  <meta name="description" content="antex 让 opencode 的 TUI 直接驱动 Ante：一个 Rust 垫片实现 opencode v2 协议，界面来自 OpenTUI，数据全部来自 Ante。官方 OpenCode Android App 可扫码接入同一个会话。">
   <meta name="theme-color" content="#f4f3ee">
   <meta property="og:title" content="antex — 两条线，一个换乘站">
-  <meta property="og:description" content="opencode 的界面，接上 Ante 的后端。Ante 不 vendor，照常升级。">
+  <meta property="og:description" content="opencode 的界面，接上 Ante 的后端。Ante 不 vendor，照常升级；手机用官方 OpenCode Android App 扫码接入同一会话。">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="alternate" hreflang="en" href="en.html">
@@ -24,6 +24,7 @@
       <nav class="site-nav" aria-label="站点导航">
         <a href="#overview">概览</a>
         <a href="#features">功能</a>
+        <a href="#mobile">手机</a>
         <a href="showcase.html">界面</a>
         <a href="#install">安装</a>
         <a href="docs/">文档</a>
@@ -37,7 +38,7 @@
     <section class="hero wrap" aria-labelledby="hero-title">
       <div class="hero-copy">
         <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>两条线，<br>一个换乘站。</h1>
-        <p class="lede"><b>opencode 的界面，接上 Ante 的后端。</b>antex 是中间的换乘通道：一个 Rust 垫片说 opencode 的 v2 协议，消息、工具调用和 token 全部来自 Ante。Ante 不 vendor，照常升级。</p>
+        <p class="lede"><b>opencode 的界面，接上 Ante 的后端。</b>antex 是中间的换乘通道：一个 Rust 垫片说 opencode 的 v2 协议，消息、工具调用和 token 全部来自 Ante。Ante 不 vendor，照常升级。官方 OpenCode Android App 也能扫码接入同一个常驻会话。</p>
         <div class="routes" aria-label="两条线路">
           <span class="route a"><i aria-hidden="true"></i>A 线 · Ante 后端</span>
           <span class="route b"><i aria-hidden="true"></i>B 线 · OpenTUI 界面</span>
@@ -182,6 +183,11 @@
               <div class="state" role="cell">已实测</div>
             </div>
             <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>手机客户端</div>
+              <div class="desc" role="cell">官方 OpenCode Android App 扫码配对，共用同一条 live 会话；审批、AskUser、附件、会话目录都可用。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
               <div class="feature" role="cell"><i aria-hidden="true"></i>会话列表与恢复</div>
               <div class="desc" role="cell">读 <code>~/.ante/sessions</code>；打开历史会话时从 <code>events.jsonl</code> 重放。</div>
               <div class="state" role="cell">已实测</div>
@@ -203,6 +209,26 @@
             </div>
           </div>
           <p class="board-note">状态只写已经验证过的事实。未完成项的验证法与入口见 README 的 Todo / Abandoned 两节。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="mobile" aria-labelledby="mobile-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="mobile-title">桌面坐下，手机接着走。</h2>
+          <p>官方 OpenCode Android App 不是另一个后端：它扫码接入同一个常驻 antex server，驱动同一条 live Ante 会话。消息、流式输出、工具审批、AskUser、附件和会话目录都在手机上继续；没有 antex 账号，也没有中转。</p>
+        </div>
+        <div>
+          <div class="install-panel">
+            <p class="install-lead"><b>同一条会话，第二块屏</b> · 官方 Android 客户端 · 二维码配对</p>
+            <div class="command">
+              <code data-command>antex</code>
+              <button class="copy" type="button" data-copy aria-live="polite">复制</button>
+            </div>
+            <p class="hint">TUI 里执行 <code>/pair</code>，用官方 App 扫二维码；或者在终端跑 <code>antex pair --origin http://&lt;host&gt;:42100</code>。配对码十分钟、单次有效；token 重启不丢。</p>
+            <p class="req"><b>网络：</b>同 Wi-Fi、Tailscale 或 ZeroTier 直连；<code>42100/tcp</code> 记得放行。官方 App 要求 Android 13+，从 <a href="https://github.com/anomalyco/opencode-android/releases">opencode-android Releases</a> 安装。完整说明见 <a href="docs/mobile.html">移动端文档</a>。</p>
+          </div>
         </div>
       </div>
     </section>
@@ -262,6 +288,11 @@
             <a class="doc-row" href="docs/client-patches.html">
               <span class="line">03</span>
               <span><h3>客户端补丁与上游魔改</h3><p>首页 logo、语言、入口、补丁清单、同步上游。</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/mobile.html">
+              <span class="line">04</span>
+              <span><h3>移动端</h3><p>官方 Android App 配对、同一会话、网络、安全与排查。</p></span>
               <span class="arrow" aria-hidden="true">→</span>
             </a>
           </div>

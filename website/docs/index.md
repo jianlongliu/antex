@@ -18,10 +18,16 @@ antex 是 Ante 与 OpenTUI 之间的协议垫片。这里收三份细节分册�
     <strong>客户端补丁与上游魔改</strong>
     <span>首页 logo、语言、入口、补丁清单、怎么跟上游同步。</span>
   </a>
+  <a class="docs-stop" href="mobile.html">
+    <span class="docs-num">04 · 手机</span>
+    <strong>移动端</strong>
+    <span>官方 Android App 配对、同一会话、网络与安全。</span>
+  </a>
 </div>
 
 ## 使用前提
 
 - 先装好 [Ante](https://github.com/AntigmaLabs/ante)；antex 不打包后端。
 - 支持 Arch Linux x86_64 与 macOS Apple Silicon；其他平台没有实测。
+- 手机端使用官方 OpenCode Android App（`ai.opencode.mobilecode`，Android 13+），通过二维码配对同一个常驻服务，见 [移动端](mobile.md)。
 - 文档随源码走：正文在仓库的 `docs/`，站点只做渲染。

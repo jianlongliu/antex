@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>antex — two lines, one interchange</title>
-  <meta name="description" content="antex lets opencode's TUI drive Ante: one Rust shim implements opencode's v2 server protocol, the interface comes from OpenTUI, and every byte of data comes from Ante.">
+  <meta name="description" content="antex lets opencode's TUI drive Ante: one Rust shim implements opencode's v2 server protocol, the interface comes from OpenTUI, and every byte of data comes from Ante. The official OpenCode Android app can pair with the same live session.">
   <meta name="theme-color" content="#f4f3ee">
   <meta property="og:title" content="antex — two lines, one interchange">
-  <meta property="og:description" content="opencode's interface, wired to Ante's backend. Ante stays unvendored and upgrades on its own.">
+  <meta property="og:description" content="opencode's interface, wired to Ante's backend. Ante stays unvendored; the official OpenCode Android app pairs with the same session over QR.">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="alternate" hreflang="zh-CN" href="index.html">
@@ -24,6 +24,7 @@
       <nav class="site-nav" aria-label="Site">
         <a href="#overview">Overview</a>
         <a href="#features">Features</a>
+        <a href="#mobile">Mobile</a>
         <a href="showcase-en.html">Interface</a>
         <a href="#install">Install</a>
         <a href="docs/">Docs</a>
@@ -37,7 +38,7 @@
     <section class="hero wrap" aria-labelledby="hero-title">
       <div class="hero-copy">
         <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>Two lines.<br>One interchange.</h1>
-        <p class="lede"><b>opencode's interface, wired to Ante's backend.</b> antex is the interchange between them: one Rust shim speaks opencode's v2 server protocol while every message, tool call, and token comes from Ante. Ante stays unvendored and upgrades on its own.</p>
+        <p class="lede"><b>opencode's interface, wired to Ante's backend.</b> antex is the interchange between them: one Rust shim speaks opencode's v2 server protocol while every message, tool call, and token comes from Ante. Ante stays unvendored and upgrades on its own. The official OpenCode Android app can pair with the same persistent session by QR.</p>
         <div class="routes" aria-label="Two lines">
           <span class="route a"><i aria-hidden="true"></i>A line · Ante backend</span>
           <span class="route b"><i aria-hidden="true"></i>B line · OpenTUI interface</span>
@@ -181,6 +182,11 @@
               <div class="state" role="cell">verified</div>
             </div>
             <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Phone client</div>
+              <div class="desc" role="cell">The official OpenCode Android app pairs by QR and shares the same live session: prompts, approvals, AskUser, attachments, and session folders all work.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
               <div class="feature" role="cell"><i aria-hidden="true"></i>Session list and resume</div>
               <div class="desc" role="cell">Reads <code>~/.ante/sessions</code>; opening history replays it from <code>events.jsonl</code>.</div>
               <div class="state" role="cell">verified</div>
@@ -202,6 +208,26 @@
             </div>
           </div>
           <p class="board-note">Status only records what has been verified. Verification methods and unfinished entries live in the README's Todo and Abandoned sections.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="mobile" aria-labelledby="mobile-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="mobile-title">Sit at the desk. Keep walking with your phone.</h2>
+          <p>The official OpenCode Android app is not another backend: it pairs with the same persistent antex server and drives the same live Ante session. Prompts, streaming output, approvals, AskUser, attachments, and session folders continue on the phone. No antex account, no relay.</p>
+        </div>
+        <div>
+          <div class="install-panel">
+            <p class="install-lead"><b>Same session, second screen</b> · official Android client · QR pairing</p>
+            <div class="command">
+              <code data-command>antex</code>
+              <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
+            </div>
+            <p class="hint">In the TUI run <code>/pair</code> and scan the QR with the official app; or run <code>antex pair --origin http://&lt;host&gt;:42100</code> in a terminal. Codes are single-use and expire in ten minutes; the token survives restarts.</p>
+            <p class="req"><b>Network:</b> direct over Wi-Fi, Tailscale, or ZeroTier; allow <code>42100/tcp</code>. The official app requires Android 13+; install it from <a href="https://github.com/anomalyco/opencode-android/releases">opencode-android Releases</a>. Full guide: <a href="docs/mobile.html">mobile docs</a>.</p>
+          </div>
         </div>
       </div>
     </section>
@@ -261,6 +287,11 @@
             <a class="doc-row" href="docs/client-patches.html">
               <span class="line">03</span>
               <span><h3>Client patches and upstream edits</h3><p>Home logo, language, removed entries, patch list, upstream sync.</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
+            <a class="doc-row" href="docs/mobile.html">
+              <span class="line">04</span>
+              <span><h3>Mobile</h3><p>Official Android app pairing, same session, networks, security, troubleshooting.</p></span>
               <span class="arrow" aria-hidden="true">→</span>
             </a>
           </div>
