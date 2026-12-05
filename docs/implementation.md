@@ -178,6 +178,11 @@ Arch 包安装 `/usr/lib/systemd/user/antex.service`，默认**不启用**。uni
 `StartLimitBurst=5`，`WantedBy=default.target`。启用后跟随登录会话；执行
 `loginctl enable-linger "$USER"` 可让它在登出/重启后继续运行。
 
+**默认 attach。** 无参数 `antex` 先探 `http://127.0.0.1:42100/api/health`：
+有服务就直接把 TUI 作为客户端连上去；没有就 `systemctl --user start
+antex.service` 并最多等约 5 秒；仍没有才回落到 `41999` 的临时一体化 shim。
+TUI 退出只结束客户端，不杀常驻服务。显式 `antex PORT` 仍走旧的临时 shim。
+
 ```sh
 systemctl --user daemon-reload
 systemctl --user enable --now antex.service
@@ -191,7 +196,9 @@ systemctl --user disable --now antex.service
 `antex pair`（默认端口 42100，也可 `antex pair <PORT>` 或设
 `ANTEX_PAIR_URL`）。命令请求 `GET /api/experimental/pairing`：这个路由只接受
 loopback 客户端，向当前进程要一张新码，打印链接和二维码；二维码内容是
-`{"code","urls"}`，排除回环地址，App 的扫码器直接认。要给特定网络生成码，用
+`{"code","urls"}`，排除回环地址，App 的扫码器直接认。TUI 的 `/pair` 和官方
+`opencode pair` 走 `POST /api/pair`，返回 `{code, expires_in}`，再拿
+`GET /api/info.urls`（带 LAN/Overlay 地址）拼链接。要给特定网络生成码，用
 `antex pair --origin http://<host>:<port>`（可重复），或设
 `ANTEX_PAIR_ORIGIN`（逗号分隔）；CLI 优先于环境变量，环境变量优先于服务端
 返回的全部地址。配对码单次有效、十分钟过期；token 保存在
@@ -200,8 +207,9 @@ loopback 客户端，向当前进程要一张新码，打印链接和二维码�
 
 **边界。** unit 只装 Linux 的 systemd user 版本，macOS 没有 systemd，仍用
 `antex serve` 或 launchd；从源码安装时把 `packaging/antex.service` 复制到
-`~/.config/systemd/user/antex.service`。一个 `antex` 进程只驱动一条 live 会话，
-不要让 TUI 和手机同时操作同一条会话。
+`~/.config/systemd/user/antex.service`。一个 `antex` 进程只驱动一条 live 会话；
+TUI 和手机打开同一条会话时可以共用同一个常驻服务，切到不同会话会互相抢
+`live`，真多会话仍需 session 级 driver。
 
 ## 下一步
 

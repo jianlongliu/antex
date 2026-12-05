@@ -255,36 +255,34 @@ macOS 默认 `PATH` 不含 `~/.local/bin`——要么加进去，要么直接写
 
 ## Usage
 
-Start the shim and hand the terminal to the TUI — one command, and the shim stops when the TUI exits:
+With no arguments, `antex` uses the persistent server on `42100`: it starts the packaged user service if needed, then opens the TUI against it. The TUI is only a client; exiting it leaves the service (and the phone connection) alive. If no user service is available, it falls back to a temporary local shim:
 
 ```sh
 antex
 ```
 
-Or run them separately:
+Or run the pieces explicitly:
 
 ```sh
-antex serve 41999                             # terminal A: shim only, stays in foreground
+antex serve 41999                             # terminal A: temporary shim, stays in foreground
 antex-tui --server http://127.0.0.1:41999     # terminal B: the client
 ```
 
 | Flag / variable | Meaning |
 | --- | --- |
-| `antex PORT` | Use `PORT` instead of the default `41999` |
+| `antex PORT` | Explicit port: run the temporary one-command shim on `PORT` instead of attaching to the persistent service |
 | `antex --session <id> [PORT]` | Resume that session by id (the id the session list shows), instead of the directory's last one |
 | `antex --continue [PORT]` | Resume the directory's last session (`-c`) |
 | `antex --prompt <text> [PORT]` | Start the TUI with a first prompt, submitted automatically once the model is ready; combine with `--session`/`--continue` to send it into that session |
 | `antex serve [PORT]` | Serve only; do not start the TUI |
+| `antex pair [PORT]` | Ask a running serve for a fresh pairing link/QR (default port `42100`) |
 | `antex -v` / `--version` | Print shim, backend and client versions |
 | `antex -h` / `--help` | Usage |
 | `ANTE_BIN` | Path to the `ante` binary (default: `$PATH`, then `~/.ante/bin/ante`) |
 | `ANTEX_CLIENT` | Client to run (default: `~/.local/bin/antex-tui`, then `opencode2` → `opencode`) |
 
-- **Multiple instances are fine.** In one-command mode a taken port is skipped and the next free one is
-  printed. `serve` mode is the opposite: it uses exactly the port you gave and fails loudly if busy —
-  silently switching would point your client at the wrong service.
-- **Logs.** One-command mode writes `/tmp/antex.log` (`$TMPDIR/antex.log` on macOS) because stdout would
-  scribble over the TUI. `serve` mode logs to stdout.
+- **One persistent server, not one per TUI.** The systemd user service owns the live session; the TUI and phone attach to it. An explicit `antex PORT` still starts an independent temporary shim, with the old auto-increment-if-busy behaviour.
+- **Logs.** The TUI wrapper writes `/tmp/antex.log` (`$TMPDIR/antex.log` on macOS) because stdout would scribble over the TUI. `serve` mode logs to stdout.
 - **Startup self-check.** Without `ante` the shim exits rather than leaving a TUI that swallows messages.
   If `ante --version` and the compiled-in `ante-sdk` disagree on the *version series* (first two
   components, e.g. `0.3.x`), it writes a warning to the log — Ante and its SDK have never shipped in
@@ -294,13 +292,7 @@ antex-tui --server http://127.0.0.1:41999     # terminal B: the client
 
 ### Android client
 
-The official Android app (`ai.opencode.mobilecode`) speaks the same v2 HTTP/SSE API, so it can use the shim without client changes. Expose the listener and enable pairing:
-
-```sh
-ANTEX_BIND=0.0.0.0 ANTEX_PAIRING=1 antex serve 41999
-```
-
-The Arch package also installs a systemd **user** unit (`/usr/lib/systemd/user/antex.service`) that runs the same command on port `42100`. It is not enabled by the package:
+The official Android app (`ai.opencode.mobilecode`) speaks the same v2 HTTP/SSE API, so it can use the shim without client changes. The packaged persistent service on `42100` is the phone endpoint:
 
 ```sh
 systemctl --user daemon-reload
@@ -318,7 +310,7 @@ antex pair 41999        # a manually started serve
 antex pair --origin http://192.168.1.109:42100   # QR/links for one address only
 ```
 
-`ANTEX_PAIR_URL=https://<host>` points `antex pair` at a different base URL; `ANTEX_PAIR_ORIGIN` (comma-separated) sets the QR addresses when `--origin` is not given.
+`ANTEX_PAIR_URL=https://<host>` points `antex pair` at a different base URL; `ANTEX_PAIR_ORIGIN` (comma-separated) sets the QR addresses when `--origin` is not given. The TUI's `/pair` command calls the same `POST /api/pair` route; `antex pair` is its CLI equivalent.
 
 The shim prints one pairing URL for each reachable LAN/overlay address. Paste one into the app (Add Server → paste pairing link), or enter the address manually and use the token from `$ANTE_HOME/.antex-pairing.json` as the password. A code is single-use and expires after ten minutes; the token survives restarts. `ANTEX_TOKEN` sets a fixed token instead of pairing. Plain HTTP is accepted only on private/overlay networks; use HTTPS or a Tailscale Serve front end elsewhere.
 
@@ -329,49 +321,44 @@ ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
 tailscale serve --bg http://127.0.0.1:41999
 ```
 
-Limitations: one client and one live session at a time (do not point the TUI and phone at the same shim); in-session `/cd`, background shells, server media references and slash commands other than `/compact` are unsupported; `/fork` works for the current conversation or a boundary sent by this process. AskUser forms, permissions, session folders and file uploads (`$TMPDIR/uploads`) work.
+Limitations: one server drives one live session; the TUI and phone can share it when both have the same session open, but switching them to different sessions will fight over `live` (true multi-session needs session-level drivers). In-session `/cd`, background shells, server media references and slash commands other than `/compact` are unsupported; `/fork` works for the current conversation or a boundary sent by this process. AskUser forms, permissions, session folders and file uploads (`$TMPDIR/uploads`) work.
 
 ## 使用
 
-一条命令——**起服务并直接进 TUI，退出时服务一起停**：
+无参数直接复用 `42100` 的常驻服务：需要时自动启用包的 systemd user unit，然后把 TUI 当客户端连上去；TUI 退出不会停服务，手机连接也不断。没有可用的用户服务时才回落到本地临时 shim：
 
 ```sh
 antex
 ```
 
-想分开也行：
+想显式分开：
 
 ```sh
-antex serve 41999                             # 终端 A：只起服务，留在前台
+antex serve 41999                             # 终端 A：临时垫片，留在前台
 antex-tui --server http://127.0.0.1:41999     # 终端 B：客户端
 ```
 
 | 参数 / 变量 | 含义 |
 | --- | --- |
-| `antex PORT` | 指定端口（默认 `41999`） |
+| `antex PORT` | 显式端口：起临时一体化 shim，不 attach 常驻服务 |
 | `antex --session <id> [PORT]` | 按会话 id 直接恢复（id 就是会话列表里显示的那个），而不是目录里最后一个 |
 | `antex --continue [PORT]` | 恢复当前目录最后一个会话（`-c`） |
 | `antex --prompt <文本> [PORT]` | 给 TUI 一条首条消息，模型就绪后自动提交；可和 `--session`/`--continue` 组合，发进那个会话 |
 | `antex serve [PORT]` | 只起服务，不进 TUI |
+| `antex pair [PORT]` | 向运行中的 serve 要一张新配对链接/二维码（默认 `42100`） |
 | `antex -v` / `--version` | 打印垫片、后端、客户端三方版本 |
 | `antex -h` / `--help` | 用法 |
 | `ANTE_BIN` | 指定 `ante` 可执行文件（默认 `$PATH`，再退到 `~/.ante/bin/ante`） |
 | `ANTEX_CLIENT` | 指定客户端（默认 `~/.local/bin/antex-tui`，再退到 `opencode2` → `opencode`） |
 
-- **可以多开。** 一体化模式下端口被占会**自动往后顺延**（并打印改用哪个）。`serve` 模式相反——按你给的端口，被占就明确报错，免得客户端连错服务。
-- **日志。** 一体化模式写 `/tmp/antex.log`（macOS 是 `$TMPDIR/antex.log`），写 stdout 会糊在 TUI 上；`serve` 模式仍打在 stdout。
+- **一个常驻 server，不是每个 TUI 一个。** systemd user service 持有 live 会话，TUI 和手机都 attach；显式 `antex PORT` 仍会起独立临时 shim（端口被占时仍自动顺延）。
+- **日志。** TUI wrapper 写 `/tmp/antex.log`（macOS 是 `$TMPDIR/antex.log`），写 stdout 会糊在 TUI 上；`serve` 模式仍打在 stdout。
 - **启动自检。** 找不到 `ante` 直接退出，不留一个「消息全石沉大海」的 TUI。`ante --version` 与编进二进制的 `ante-sdk` **不在同一版本系列**（前两段，如 `0.3.x`）才在日志里写一行警告——Ante 与它发的 sdk 从来不同步，比全等会每次启动都误报。自检结果只进日志，不打印到终端。
 - **远程使用要带 `-t`**（TUI 要 tty）：`ssh -t <主机> '~/.local/bin/antex'`。
 
 ### Android 客户端
 
-官方 Android App（`ai.opencode.mobilecode`）走同一套 v2 HTTP/SSE 协议，不需要改客户端。把监听地址开放并启用配对：
-
-```sh
-ANTEX_BIND=0.0.0.0 ANTEX_PAIRING=1 antex serve 41999
-```
-
-Arch 包还会装一个 systemd **user** unit（`/usr/lib/systemd/user/antex.service`），用同一组参数跑在 `42100` 端口；包不会自动启用：
+官方 Android App（`ai.opencode.mobilecode`）走同一套 v2 HTTP/SSE 协议，不需要改客户端。包里的常驻服务 `42100` 就是手机端点：
 
 ```sh
 systemctl --user daemon-reload
@@ -389,7 +376,7 @@ antex pair 41999        # 手动起的 serve
 antex pair --origin http://192.168.1.109:42100   # 只把这一条放进链接/二维码
 ```
 
-`ANTEX_PAIR_URL=https://<host>` 可让 `antex pair` 连别的地址；`--origin` 省略时用 `ANTEX_PAIR_ORIGIN`（逗号分隔）选 QR 里的地址。
+`ANTEX_PAIR_URL=https://<host>` 可让 `antex pair` 连别的地址；`--origin` 省略时用 `ANTEX_PAIR_ORIGIN`（逗号分隔）选 QR 里的地址。TUI 里的 `/pair` 走同一条 `POST /api/pair`，`antex pair` 是命令行等价物。
 
 启动时会为每个可达的局域网/ Overlay 地址打印一条配对链接。在 App 的 Add Server 里粘贴任意一条，或手动填地址、把 `$ANTE_HOME/.antex-pairing.json` 里的 token 当密码。配对码单次有效、十分钟过期；token 重启后复用。想用固定 token 就设 `ANTEX_TOKEN`，不启用配对。明文 HTTP 只允许私网/Overlay 地址；公网入口请用 HTTPS 或 Tailscale Serve。
 
@@ -400,7 +387,7 @@ ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
 tailscale serve --bg http://127.0.0.1:41999
 ```
 
-限制：同一时间只能接一个客户端、一条 live 会话（不要把 TUI 和手机同时指到同一个垫片）；会话内 `/cd`、后台 shell、服务端 media 引用、除 `/compact` 外的 slash 命令不支持；`/fork` 只支持当前会话或本进程发送过的边界。AskUser 表单、审批、会话目录和附件上传（`$TMPDIR/uploads`）可用。
+限制：一个 server 只驱动一条 live 会话；TUI 和手机打开**同一条**会话时可以共用，切到不同会话会互相抢 `live`（真多会话要 session 级驱动）。会话内 `/cd`、后台 shell、服务端 media 引用、除 `/compact` 外的 slash 命令不支持；`/fork` 只支持当前会话或本进程发送过的边界。AskUser 表单、审批、会话目录和附件上传（`$TMPDIR/uploads`）可用。
 
 ---
 

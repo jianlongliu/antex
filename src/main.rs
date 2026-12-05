@@ -110,6 +110,8 @@ static AUTH_FALLBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 const PAIRING_CODE_TTL_MS: u64 = 10 * 60 * 1000;
 const PAIRING_TOKEN_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// The packaged user service's fixed port. No-argument `antex` attaches here.
+const SERVICE_PORT: u16 = 42100;
 
 fn bind_host() -> String {
     BIND_HOST
@@ -423,6 +425,24 @@ async fn pairing_code(req: axum::extract::Request) -> Response {
     };
     let port = SERVER_PORT.get().copied().unwrap_or(41999);
     Json(json!({ "code": code, "urls": pairing_origins(port) })).into_response()
+}
+
+/// `POST /api/pair` — the upstream route behind the TUI's `/pair` and the
+/// `opencode pair` CLI. The caller builds links from `GET /api/info.urls`.
+async fn official_pair_code() -> Response {
+    let pairing = pairing();
+    if !pairing.enabled() {
+        return unsupported_route("Pairing is not enabled on this antex instance.");
+    }
+    let Some(code) = pairing.issue_code() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Could not issue a pairing code.\n")
+            .into_response();
+    };
+    Json(json!({
+        "code": code,
+        "expires_in": PAIRING_CODE_TTL_MS / 1000,
+    }))
+    .into_response()
 }
 
 fn hostname() -> String {
@@ -4663,6 +4683,27 @@ async fn session_interrupt(State(store): State<Store>, Path(_id): Path<String>) 
 /// here. What the client (and a human with `curl`) cannot otherwise see is
 /// whether the *backend* is: `ante` carries that, and `healthy` stays true on
 /// purpose, because the client reads it as "is this server usable".
+/// `/pair` builds its links from this field, so a loopback TUI must still see
+/// the LAN/overlay origins the service advertises.
+fn info_urls(headers: &HeaderMap) -> Vec<String> {
+    let mut urls = advertised_urls(headers);
+    if pairing().enabled() {
+        let port = SERVER_PORT.get().copied().unwrap_or(41999);
+        let mut origins = pairing_origins(port);
+        let has_remote = origins.iter().any(|origin| !origin_is_loopback(origin));
+        if has_remote {
+            origins.retain(|origin| !origin_is_loopback(origin));
+            urls.retain(|url| !origin_is_loopback(url));
+        }
+        for origin in origins {
+            if !urls.contains(&origin) {
+                urls.push(origin);
+            }
+        }
+    }
+    urls
+}
+
 async fn health(State(store): State<Store>, headers: HeaderMap) -> Json<Value> {
     Json(json!({
         "healthy": true,
@@ -4671,7 +4712,7 @@ async fn health(State(store): State<Store>, headers: HeaderMap) -> Json<Value> {
         "version": ANTE_VERSION.get().map(String::as_str).unwrap_or("unknown"),
         "antex": ANTEX_VERSION,
         "pid": std::process::id(),
-        "urls": advertised_urls(&headers),
+        "urls": info_urls(&headers),
         "paths": { "tmp": std::env::temp_dir().to_string_lossy() },
         // `{connected, state, reason, since, attempt}` — the connection to Ante,
         // which this process reconnects by itself.
@@ -7420,9 +7461,9 @@ const USAGE: &str = "\
 antex — drive Ante through opencode's own TUI
 
 USAGE
-  antex                  Start the shim and hand the terminal to the TUI
-                         (one command: the shim stops when the TUI exits)
-  antex PORT             Same, on PORT (default 41999)
+  antex                  Attach the TUI to the persistent 42100 service
+                         (start it if needed; falls back to a temporary shim)
+  antex PORT             Run an independent temporary shim on PORT and attach
   antex --session <id> [PORT]
                          Resume that session (the id the session list shows),
                          instead of the directory's last one
@@ -7440,7 +7481,7 @@ USAGE
   antex -v | --version   Show backend, client and shim versions
 
 CONNECTING A CLIENT
-  opencode2 --server http://127.0.0.1:41999
+  opencode2 --server http://127.0.0.1:42100
   Android App: run `antex pair`, then scan the QR or paste the link.
 
 CLIENT SUBCOMMANDS STAY WITH THE CLIENT
@@ -7616,6 +7657,11 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
     Ok(Some(parsed))
 }
 
+/// No explicit port means the persistent 42100 service, not a fresh shim.
+fn attaches_by_default(args: &Args) -> bool {
+    !args.port_explicit && !args.serve_only && !args.pair
+}
+
 /// The arguments the TUI client gets: the shim's URL, the session to open, a
 /// first prompt, then the working directory.
 ///
@@ -7623,10 +7669,14 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
 /// only knows the archive name it stored, so passing them through is what makes
 /// `antex --session <archive>` work after a client crash. They travel before
 /// the positional directory because clap reads that position last.
-fn client_args(args: &Args, port: u16, directory: &std::path::Path) -> Vec<std::ffi::OsString> {
+fn client_args(
+    args: &Args,
+    server_url: &str,
+    directory: &std::path::Path,
+) -> Vec<std::ffi::OsString> {
     let mut out: Vec<std::ffi::OsString> = vec![
         "--server".into(),
-        format!("http://127.0.0.1:{port}").into(),
+        server_url.into(),
     ];
     if let Some(session) = &args.session {
         out.push("--session".into());
@@ -7756,6 +7806,168 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
+async fn service_is_up(port: u16) -> bool {
+    reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/api/health"))
+        .timeout(std::time::Duration::from_millis(800))
+        .send()
+        .await
+        .map(|response| response.status().is_success())
+        .unwrap_or(false)
+}
+
+/// No-argument `antex` is a client of the packaged user service: use it if it
+/// answers, otherwise start it and wait. `None` falls back to the old temporary
+/// shim on 41999 (source builds without a systemd unit, macOS, etc.).
+async fn attach_to_service() -> Option<String> {
+    let url = format!("http://127.0.0.1:{SERVICE_PORT}");
+    if service_is_up(SERVICE_PORT).await {
+        return Some(url);
+    }
+    let started = std::process::Command::new("systemctl")
+        .args(["--user", "start", "antex.service"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !started {
+        return None;
+    }
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        if service_is_up(SERVICE_PORT).await {
+            return Some(url);
+        }
+    }
+    None
+}
+
+/// Hand the terminal to the real opencode TUI. `exit_store` is set only when
+/// this process owns the shim; an attach-mode client has no live store to make
+/// a resume hint from.
+async fn launch_tui(server_url: String, args: &Args, exit_store: Option<Store>) -> ! {
+    let directory =
+        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(default_directory()));
+    install_omarchy_theme_hook_best_effort();
+    let client = client_executable();
+    // Taken before the client runs: it is the client that switches the tty to
+    // raw mode, and these are the modes worth putting back (see `terminal`).
+    let terminal = terminal::Terminal::capture();
+    let mut command = std::process::Command::new(&client);
+    command.args(client_args(args, &server_url, &directory));
+    // The client must not outlive us: an orphan TUI keeps the terminal in raw
+    // mode, where even Ctrl+C produces no signal to get out with.
+    terminal::die_with_parent(&mut command);
+    // Pin the client's update check off. It compares the version the client
+    // reports against opencode.ai's release for its channel; this package's
+    // build reports `0.0.0-makepkg-<timestamp>` (`antex-tui --version`), a
+    // version no release channel knows. Measured 2026-11-12: the endpoint for
+    // that channel answers 404 "Artifact not found", so nothing is shown today
+    // — but that is the network's answer, not a guarantee, and the client would
+    // render a "/update to install v…" line on the home screen the moment it
+    // changed. Pinning it here makes that impossible regardless.
+    // `/update` could never work on this package anyway: its install paths only
+    // know the curl/Homebrew/winget/npm layouts (`cli/src/services/updater.ts`,
+    // `method()`), not a pacman-owned file, so it only ever answers "Could not
+    // detect the installation method". Updating means a new package from CI,
+    // not self-modifying `/usr/bin`. Set unconditionally, so the outcome does
+    // not depend on the caller's environment.
+    command.env("OPENCODE_DISABLE_AUTOUPDATE", "1");
+    if let Some(config) = client_config_from_disk() {
+        command.env("OPENCODE_CLI_CONFIG_CONTENT", config);
+    }
+    // Spawn here, on the thread that lives as long as the process: the Linux
+    // parent-death signal fires when *the spawning thread* exits, so spawning
+    // from a short-lived thread would kill the TUI immediately.
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            terminal.restore();
+            eprintln!("起不了 opencode 客户端（{}）：{err}", client.display());
+            eprintln!("用 ANTEX_CLIENT 指定它的路径；或只起服务：antex serve {}", args.port);
+            herdr::release().await;
+            std::process::exit(1);
+        }
+    };
+    // A `kill` on us must reach the client too, or it outlives us holding the
+    // terminal in raw mode. Stopped as soon as the client is gone, so a late
+    // signal cannot land on a recycled pid.
+    let (forwarder, forwarded) = terminal::forward_death_signals(child.id());
+
+    // The TUI owns the terminal; when it exits, so do we. Waiting on a blocking
+    // thread keeps the signal forwarder (a runtime task) alive to do its job.
+    enum Ended {
+        Exited(std::io::Result<std::process::ExitStatus>),
+        /// Waiting itself failed (the blocking task panicked or was cancelled).
+        Lost(tokio::task::JoinError),
+        /// A signal was forwarded and the client still has not gone in 5s.
+        Wedged,
+    }
+    let mut wait_task = tokio::task::spawn_blocking(move || {
+        let mut child = child;
+        child.wait()
+    });
+    // No timeout while the user is working — the TUI runs for hours. Only once a
+    // signal has been forwarded does the wait become bounded, so a client that
+    // ignores it cannot keep the shim (and the tty) hostage.
+    let ended = tokio::select! {
+        joined = &mut wait_task => match joined {
+            Ok(status) => Ended::Exited(status),
+            Err(err) => Ended::Lost(err),
+        },
+        _ = forwarded => match tokio::time::timeout(std::time::Duration::from_secs(5), &mut wait_task).await {
+            Ok(Ok(status)) => Ended::Exited(status),
+            Ok(Err(err)) => Ended::Lost(err),
+            Err(_) => Ended::Wedged,
+        },
+    };
+    forwarder.abort();
+
+    match ended {
+        Ended::Exited(Ok(status)) => {
+            // It restores the terminal itself on a clean exit, but not when it
+            // was killed — do it unconditionally, it is a no-op otherwise.
+            terminal.restore();
+            log_line(&format!("client exited: {status}"));
+            if status.success() {
+                eprintln!("antex: 客户端已退出。");
+            } else {
+                eprintln!("antex: 客户端异常退出（{status}）。");
+            }
+            if let Some(store) = &exit_store { print_resume_hint(store); }
+            // Hand the pane back before we go. Herdr would clear it anyway once
+            // the shell is back, but that takes a second or two.
+            herdr::release().await;
+            std::process::exit(exit_code(status))
+        }
+        Ended::Exited(Err(err)) => {
+            terminal.restore();
+            log_line(&format!("client wait failed: {err}"));
+            eprintln!("opencode 客户端异常退出：{err}");
+            if let Some(store) = &exit_store { print_resume_hint(store); }
+            herdr::release().await;
+            std::process::exit(1)
+        }
+        Ended::Lost(err) => {
+            terminal.restore();
+            log_line(&format!("waiting for the client failed: {err}"));
+            eprintln!("等客户端退出时出错：{err}");
+            if let Some(store) = &exit_store { print_resume_hint(store); }
+            herdr::release().await;
+            std::process::exit(1)
+        }
+        // The forwarded signal did not stop it. Put the terminal back and go,
+        // rather than hang with the tty in whatever mode the client left it.
+        Ended::Wedged => {
+            log_line(&format!("terminal: 客户端 {} 收到信号后 5s 内没有退出，垫片自己收尾", client.display()));
+            terminal.restore();
+            eprintln!("antex: 客户端 5s 内没有退出，垫片自己收尾。");
+            if let Some(store) = &exit_store { print_resume_hint(store); }
+            herdr::release().await;
+            std::process::exit(128 + libc::SIGTERM)
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args = match parse_args(std::env::args().skip(1).collect()) {
@@ -7781,6 +7993,18 @@ async fn main() {
     } else {
         Some(std::env::temp_dir().join("antex.log"))
     });
+
+    // No explicit port means "use the persistent server": 42100 if it is up,
+    // otherwise start the packaged user service and attach. Only when no
+    // service can be reached do we fall back to the old temporary shim.
+    let attach_default = attaches_by_default(&args);
+    if attach_default {
+        if let Some(url) = attach_to_service().await {
+            log_line(&format!("client: attaching to {url}"));
+            launch_tui(url, &args, None).await;
+        }
+        log_line("client: persistent service unavailable; using temporary shim");
+    }
 
     // `ANTEX_BIND=0.0.0.0` (or a LAN/tailnet address) is what lets a phone
     // reach the shim; the default stays local so existing TUI use is unchanged.
@@ -7811,6 +8035,7 @@ async fn main() {
         .route("/api/health", get(health))
         // `server.info` is what the client's version check calls.
         .route("/api/info", get(health))
+        .route("/api/pair", post(official_pair_code))
         .route("/health", get(health))
         .route("/api/location", get(location_get))
         .route("/api/form", get(forms_all))
@@ -8034,128 +8259,9 @@ async fn main() {
             log_line(&format!("pair: {origin}/auth/connect/{code}"));
         }
     }
-    let directory =
-        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(default_directory()));
-    install_omarchy_theme_hook_best_effort();
-    let client = client_executable();
-    // Taken before the client runs: it is the client that switches the tty to
-    // raw mode, and these are the modes worth putting back (see `terminal`).
-    let terminal = terminal::Terminal::capture();
-    let mut command = std::process::Command::new(&client);
-    command.args(client_args(&args, port, &directory));
-    // The client must not outlive us: an orphan TUI keeps the terminal in raw
-    // mode, where even Ctrl+C produces no signal to get out with.
-    terminal::die_with_parent(&mut command);
-    // Pin the client's update check off. It compares the version the client
-    // reports against opencode.ai's release for its channel; this package's
-    // build reports `0.0.0-makepkg-<timestamp>` (`antex-tui --version`), a
-    // version no release channel knows. Measured 2026-11-12: the endpoint for
-    // that channel answers 404 "Artifact not found", so nothing is shown today
-    // — but that is the network's answer, not a guarantee, and the client would
-    // render a "/update to install v…" line on the home screen the moment it
-    // changed. Pinning it here makes that impossible regardless.
-    // `/update` could never work on this package anyway: its install paths only
-    // know the curl/Homebrew/winget/npm layouts (`cli/src/services/updater.ts`,
-    // `method()`), not a pacman-owned file, so it only ever answers "Could not
-    // detect the installation method". Updating means a new package from CI,
-    // not self-modifying `/usr/bin`. Set unconditionally, so the outcome does
-    // not depend on the caller's environment.
-    command.env("OPENCODE_DISABLE_AUTOUPDATE", "1");
-    if let Some(config) = client_config_from_disk() {
-        command.env("OPENCODE_CLI_CONFIG_CONTENT", config);
-    }
-    // Spawn here, on the thread that lives as long as the process: the Linux
-    // parent-death signal fires when *the spawning thread* exits, so spawning
-    // from a short-lived thread would kill the TUI immediately.
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            terminal.restore();
-            eprintln!("起不了 opencode 客户端（{}）：{err}", client.display());
-            eprintln!("用 ANTEX_CLIENT 指定它的路径；或只起服务：antex serve {port}");
-            herdr::release().await;
-            std::process::exit(1);
-        }
-    };
-    // A `kill` on us must reach the client too, or it outlives us holding the
-    // terminal in raw mode. Stopped as soon as the client is gone, so a late
-    // signal cannot land on a recycled pid.
-    let (forwarder, forwarded) = terminal::forward_death_signals(child.id());
-
-    // The TUI owns the terminal; when it exits, so do we. Waiting on a blocking
-    // thread keeps the signal forwarder (a runtime task) alive to do its job.
-    enum Ended {
-        Exited(std::io::Result<std::process::ExitStatus>),
-        /// Waiting itself failed (the blocking task panicked or was cancelled).
-        Lost(tokio::task::JoinError),
-        /// A signal was forwarded and the client still has not gone in 5s.
-        Wedged,
-    }
-    let mut wait_task = tokio::task::spawn_blocking(move || {
-        let mut child = child;
-        child.wait()
-    });
-    // No timeout while the user is working — the TUI runs for hours. Only once a
-    // signal has been forwarded does the wait become bounded, so a client that
-    // ignores it cannot keep the shim (and the tty) hostage.
-    let ended = tokio::select! {
-        joined = &mut wait_task => match joined {
-            Ok(status) => Ended::Exited(status),
-            Err(err) => Ended::Lost(err),
-        },
-        _ = forwarded => match tokio::time::timeout(std::time::Duration::from_secs(5), &mut wait_task).await {
-            Ok(Ok(status)) => Ended::Exited(status),
-            Ok(Err(err)) => Ended::Lost(err),
-            Err(_) => Ended::Wedged,
-        },
-    };
-    forwarder.abort();
-
-    match ended {
-        Ended::Exited(Ok(status)) => {
-            // It restores the terminal itself on a clean exit, but not when it
-            // was killed — do it unconditionally, it is a no-op otherwise.
-            terminal.restore();
-            log_line(&format!("client exited: {status}"));
-            if status.success() {
-                eprintln!("antex: 客户端已退出。");
-            } else {
-                eprintln!("antex: 客户端异常退出（{status}）。");
-            }
-            print_resume_hint(&exit_store);
-            // Hand the pane back before we go. Herdr would clear it anyway once
-            // the shell is back, but that takes a second or two.
-            herdr::release().await;
-            std::process::exit(exit_code(status))
-        }
-        Ended::Exited(Err(err)) => {
-            terminal.restore();
-            log_line(&format!("client wait failed: {err}"));
-            eprintln!("opencode 客户端异常退出：{err}");
-            print_resume_hint(&exit_store);
-            herdr::release().await;
-            std::process::exit(1)
-        }
-        Ended::Lost(err) => {
-            terminal.restore();
-            log_line(&format!("waiting for the client failed: {err}"));
-            eprintln!("等客户端退出时出错：{err}");
-            print_resume_hint(&exit_store);
-            herdr::release().await;
-            std::process::exit(1)
-        }
-        // The forwarded signal did not stop it. Put the terminal back and go,
-        // rather than hang with the tty in whatever mode the client left it.
-        Ended::Wedged => {
-            log_line(&format!("terminal: 客户端 {} 收到信号后 5s 内没有退出，垫片自己收尾", client.display()));
-            terminal.restore();
-            eprintln!("antex: 客户端 5s 内没有退出，垫片自己收尾。");
-            print_resume_hint(&exit_store);
-            herdr::release().await;
-            std::process::exit(128 + libc::SIGTERM)
-        }
-    }
+    launch_tui(format!("http://127.0.0.1:{port}"), &args, Some(exit_store)).await;
 }
+
 
 /// Unknown reads answer with the envelope so list-shaped reads do not blow up;
 /// the client's next error names the shape that is actually wanted.
@@ -8271,7 +8377,11 @@ mod tests {
         ])
         .unwrap()
         .unwrap();
-        let out: Vec<String> = client_args(&args, 42000, std::path::Path::new("/tmp/x"))
+        let out: Vec<String> = client_args(
+            &args,
+            "http://127.0.0.1:42000",
+            std::path::Path::new("/tmp/x"),
+        )
             .into_iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
@@ -9818,5 +9928,19 @@ mod tests {
         assert_eq!(tokens["cache"]["write"], json!(7));
         assert_eq!(tokens["input"], json!(10));
         assert_eq!(tokens["output"], json!(20));
+    }
+
+    #[test]
+    fn no_arguments_attach_to_the_persistent_service() {
+        let plain = parse_args(vec![]).unwrap().unwrap();
+        assert!(attaches_by_default(&plain));
+        let prompted = parse_args(vec!["--prompt".into(), "hi".into()]).unwrap().unwrap();
+        assert!(attaches_by_default(&prompted));
+        let explicit = parse_args(vec!["42000".into()]).unwrap().unwrap();
+        assert!(!attaches_by_default(&explicit));
+        let serve = parse_args(vec!["serve".into()]).unwrap().unwrap();
+        assert!(!attaches_by_default(&serve));
+        let pair = parse_args(vec!["pair".into()]).unwrap().unwrap();
+        assert!(!attaches_by_default(&pair));
     }
 }

@@ -377,7 +377,6 @@ function useLeaderActive() {
 /// connect/disconnect action is refused (Ante has no runtime switch).
 const ANTE_MISSING = new Set([
   "status",
-  "pair",
   "reload",
   "share",
   "fork",
