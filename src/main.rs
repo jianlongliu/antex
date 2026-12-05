@@ -78,6 +78,9 @@ static ANTE_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// The URL this instance listens on, set once the port is known (`ServerInfo`
 /// declares `urls`, and the client builds its display address from it).
 static SERVER_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// The port the listener actually chose; `antex pair`/`/api/experimental/pairing`
+/// need it to build the reachable URL list.
+static SERVER_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 /// The host the HTTP listener binds to. `ANTEX_BIND` overrides the local-only
 /// default; a phone needs either this or a proxy that reaches loopback.
 static BIND_HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -398,6 +401,30 @@ async fn auth_connect(Path(code): Path<String>) -> Response {
     }
 }
 
+/// `GET /api/experimental/pairing` — an internal, loopback-only endpoint for
+/// `antex pair`. It asks the running daemon for a fresh code instead of making
+/// the user restart the service to read the startup banner.
+async fn pairing_code(req: axum::extract::Request) -> Response {
+    let loopback = req
+        .extensions()
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip().is_loopback())
+        .unwrap_or(true);
+    if !loopback {
+        return unsupported_route("Pairing codes are only issued to loopback clients.");
+    }
+    let pairing = pairing();
+    if !pairing.enabled() {
+        return unsupported_route("Pairing is not enabled on this antex instance.");
+    }
+    let Some(code) = pairing.issue_code() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Could not issue a pairing code.\n")
+            .into_response();
+    };
+    let port = SERVER_PORT.get().copied().unwrap_or(41999);
+    Json(json!({ "code": code, "urls": pairing_origins(port) })).into_response()
+}
+
 fn hostname() -> String {
     std::env::var("HOSTNAME")
         .ok()
@@ -565,6 +592,58 @@ fn advertised_urls(headers: &HeaderMap) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     urls.retain(|url| seen.insert(url.clone()));
     urls
+}
+
+fn origin_is_loopback(origin: &str) -> bool {
+    let rest = origin.split("://").nth(1).unwrap_or(origin);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+        || host.starts_with("127.")
+        || host.starts_with("[::1]")
+}
+
+/// The official pairing payload: a JSON object so a scanner can carry several
+/// reachable origins at once. Loopback addresses are omitted when there is a
+/// real one; a phone could never use them.
+fn pairing_qr_payload(code: &str, origins: &[String]) -> String {
+    let remote: Vec<&String> = origins
+        .iter()
+        .filter(|origin| !origin_is_loopback(origin))
+        .collect();
+    let urls = if remote.is_empty() {
+        origins.iter().collect::<Vec<_>>()
+    } else {
+        remote
+    };
+    json!({ "code": code, "urls": urls }).to_string()
+}
+
+/// A terminal QR with light modules drawn as blocks (the convention opencode
+/// uses, so it reads correctly on a dark terminal).
+fn render_pairing_qr(payload: &str) -> Option<String> {
+    use qrcode::render::unicode::Dense1x2;
+    let code = qrcode::QrCode::new(payload.as_bytes()).ok()?;
+    Some(
+        code.render::<Dense1x2>()
+            .quiet_zone(true)
+            .dark_color(Dense1x2::Light)
+            .light_color(Dense1x2::Dark)
+            .build(),
+    )
+}
+
+fn print_pairing(code: &str, origins: &[String]) {
+    println!("手机配对（10 分钟内有效）：");
+    for origin in origins {
+        println!("  {origin}/auth/connect/{code}");
+    }
+    let payload = pairing_qr_payload(code, origins);
+    if let Some(qr) = render_pairing_qr(&payload) {
+        println!("扫码配对（手机对准终端）：");
+        println!("{qr}");
+    }
+    println!("在 App 里粘贴链接或扫上面的码；令牌会保存在 ~/.ante/.antex-pairing.json。");
 }
 /// The pair to fall back on when Ante's own `settings.json` records no
 /// provider/model yet, so the composer still shows something. It has to name an
@@ -7302,11 +7381,14 @@ USAGE
   antex --prompt <text> [PORT]
                          Same, with a first message the TUI submits once ready
   antex serve [PORT]     Start only the shim, stay in the foreground
+  antex pair [PORT]      Print a fresh pairing link and terminal QR from a
+                         running serve (default PORT: 42100)
   antex -h | --help      Show this help
   antex -v | --version   Show backend, client and shim versions
 
 CONNECTING A CLIENT
   opencode2 --server http://127.0.0.1:41999
+  Android App: run `antex pair`, then scan the QR or paste the link.
 
 CLIENT SUBCOMMANDS STAY WITH THE CLIENT
   antex-tui --help       The client this shim hands the terminal to
@@ -7320,6 +7402,7 @@ ENVIRONMENT
   ANTEX_BIND     Address to listen on (default: 127.0.0.1; 0.0.0.0 exposes to the LAN)
   ANTEX_TOKEN    Optional token remote clients must send (loopback stays exempt)
   ANTEX_PAIRING  `1` enables one-time pairing codes even on loopback (default: on when exposed)
+  ANTEX_PAIR_URL Base URL `antex pair` talks to (default: http://127.0.0.1:<PORT>)
   ANTEX_ADVERTISE_URL
                  Public origin used in pairing links and /api/info (e.g. a Tailscale URL)
 ";
@@ -7374,15 +7457,26 @@ fn probe_version(exe: &std::path::Path) -> Option<String> {
 
 struct Args {
     port: u16,
+    port_explicit: bool,
     /// `serve` 子命令：只起服务，不接管终端。
     serve_only: bool,
     /// 交给客户端 TUI 的首条消息；模型就绪后自动提交。
     prompt: Option<String>,
+    /// `pair` 子命令：向已运行的 serve 要一张新的配对码/二维码。
+    pair: bool,
+    pair_url: Option<String>,
 }
 
 /// `Ok(Some(args))` 正常，`Ok(None)` 已打印帮助并应退出，`Err` 是用法错误。
 fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
-    let mut parsed = Args { port: 41999, serve_only: false, prompt: None };
+    let mut parsed = Args {
+        port: 41999,
+        port_explicit: false,
+        serve_only: false,
+        prompt: None,
+        pair: false,
+        pair_url: None,
+    };
     let mut rest = args.into_iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -7395,16 +7489,25 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
                 return Ok(None);
             }
             "serve" => parsed.serve_only = true,
+            "pair" => parsed.pair = true,
             "--prompt" => {
                 let value = rest.next().ok_or("--prompt needs a prompt")?;
                 parsed.prompt = Some(value);
             }
+            "--url" => {
+                let value = rest.next().ok_or("--url needs a URL")?;
+                parsed.pair_url = Some(value);
+            }
             "--port" => {
                 let value = rest.next().ok_or("--port needs a port number")?;
                 parsed.port = value.parse().map_err(|_| format!("not a port number: {value}"))?;
+                parsed.port_explicit = true;
             }
             other => match other.parse::<u16>() {
-                Ok(value) => parsed.port = value,
+                Ok(value) => {
+                    parsed.port = value;
+                    parsed.port_explicit = true;
+                }
                 Err(_) => return Err(format!("unknown argument: {other}")),
             },
         }
@@ -7412,7 +7515,60 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>, String> {
     if parsed.serve_only && parsed.prompt.is_some() {
         return Err("--prompt starts the TUI prompt; it cannot be used with `serve`".into());
     }
+    if parsed.pair && (parsed.serve_only || parsed.prompt.is_some()) {
+        return Err("`pair` only talks to a running serve; it cannot start one".into());
+    }
+    if parsed.pair_url.is_some() && !parsed.pair {
+        return Err("--url only applies to `pair`".into());
+    }
+    if parsed.pair && !parsed.port_explicit {
+        // The packaged user unit listens here, not on the TUI's 41999.
+        parsed.port = 42100;
+    }
     Ok(Some(parsed))
+}
+
+/// `antex pair`: ask a running `antex serve` for a fresh code, then print the
+/// links and a terminal QR. This is the daemon-friendly form — no service
+/// restart needed, and the startup journal is only a fallback.
+async fn pair_command(port: u16, url: Option<String>) -> Result<(), String> {
+    let base = url
+        .or_else(|| std::env::var("ANTEX_PAIR_URL").ok())
+        .filter(|base| !base.trim().is_empty())
+        .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+    let endpoint = format!("{}/api/experimental/pairing", base.trim_end_matches('/'));
+    let response = reqwest::Client::new()
+        .get(&endpoint)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|err| format!("cannot reach antex at {base}: {err}"))?;
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "antex at {base} answered {status}: {}",
+            body.trim()
+        ));
+    }
+    let value: Value =
+        serde_json::from_str(&body).map_err(|err| format!("bad pairing response: {err}"))?;
+    let code = value["code"]
+        .as_str()
+        .ok_or_else(|| "pairing response has no code".to_string())?;
+    let origins: Vec<String> = value["urls"]
+        .as_array()
+        .map(|urls| {
+            urls.iter()
+                .filter_map(|url| url.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if origins.is_empty() {
+        return Err("pairing response has no addresses".to_string());
+    }
+    print_pairing(code, &origins);
+    Ok(())
 }
 
 #[tokio::main]
@@ -7425,6 +7581,13 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    if args.pair {
+        if let Err(err) = pair_command(args.port, args.pair_url).await {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Where our own messages go, decided before anything can report a problem:
     // one-command mode hands the terminal to the TUI, so a file is the only
     // place they survive being printed. Serve mode keeps them on stdout.
@@ -7523,6 +7686,7 @@ async fn main() {
         )
         .route("/api/experimental/migration/v1", get(migration))
         .route("/api/experimental/capabilities", get(empty_reads))
+        .route("/api/experimental/pairing", get(pairing_code))
         .route("/api/experimental/usage/limits", get(usage_limits))
         .route("/api/experimental/job", get(empty_jobs))
         .route("/api/experimental/job/{id}/cancel", post(job_cancel_unsupported))
@@ -7624,6 +7788,7 @@ async fn main() {
     };
 
     let port = bound_port;
+    let _ = SERVER_PORT.set(port);
     let _ = SERVER_URL.set(format!("http://127.0.0.1:{port}"));
     if args.serve_only {
         println!("antex 服务已起在 http://127.0.0.1:{port}");
@@ -7634,15 +7799,9 @@ async fn main() {
         if pairing().enabled() {
             let origins = pairing_origins(port);
             if let Some(code) = pairing().issue_code() {
-                println!("手机配对（10 分钟内有效）：");
-                for origin in &origins {
-                    println!("  {origin}/auth/connect/{code}");
-                }
-                println!("在 App 里粘贴上面任意一条；令牌会保存在 ~/.ante/.antex-pairing.json。");
+                print_pairing(&code, &origins);
             }
-            if origins.iter().all(|origin| {
-                origin.contains("127.0.0.1") || origin.contains("localhost") || origin.contains("[::1]")
-            }) {
+            if origins.iter().all(|origin| origin_is_loopback(origin)) {
                 println!("⚠ 配对链接只有回环地址，手机不可达；设置 ANTEX_BIND=0.0.0.0 或 ANTEX_ADVERTISE_URL。");
             }
         } else if auth_required() {
@@ -9276,5 +9435,40 @@ mod tests {
         assert_eq!(answer.0["data"]["status"], json!("active"));
         assert!(answer.0["data"]["modelID"].is_string());
         assert!(answer.0["data"]["variants"].is_array());
+    }
+
+    #[test]
+    fn the_pairing_qr_keeps_remote_origins_and_drops_loopback() {
+        let origins = vec![
+            "http://127.0.0.1:42100".to_string(),
+            "http://192.168.1.5:42100".to_string(),
+            "https://box.ts.net".to_string(),
+        ];
+        assert!(origin_is_loopback(&origins[0]));
+        assert!(!origin_is_loopback(&origins[1]));
+        let payload = pairing_qr_payload("code-1", &origins);
+        assert!(!payload.contains("127.0.0.1"), "{payload}");
+        assert!(payload.contains("192.168.1.5"), "{payload}");
+        assert!(payload.contains("box.ts.net"), "{payload}");
+        let qr = render_pairing_qr(&payload).expect("QR");
+        assert!(qr.contains('█') || qr.contains('▀') || qr.contains('▄'));
+    }
+
+    #[test]
+    fn pairing_qr_falls_back_to_loopback_when_that_is_all_there_is() {
+        let origins = vec!["http://127.0.0.1:42100".to_string()];
+        let payload = pairing_qr_payload("code-1", &origins);
+        assert!(payload.contains("127.0.0.1"), "{payload}");
+    }
+
+    #[test]
+    fn the_pair_command_defaults_to_the_service_port() {
+        let args = parse_args(vec!["pair".to_string()]).unwrap().unwrap();
+        assert!(args.pair);
+        assert_eq!(args.port, 42100);
+        let explicit = parse_args(vec!["pair".to_string(), "41999".to_string()])
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit.port, 41999);
     }
 }

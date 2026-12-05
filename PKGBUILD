@@ -58,4 +58,8 @@ package() {
     vendor/opencode/packages/cli/dist/cli-linux-x64/bin/opencode \
     "$pkgdir/usr/bin/antex-tui"
   ln -s antex-tui "$pkgdir/usr/bin/opencode2"
+  # User-level unit for the phone/web endpoint. Not enabled by the package;
+  # `systemctl --user enable --now antex.service` turns it on.
+  install -Dm644 packaging/antex.service \
+    "$pkgdir/usr/lib/systemd/user/antex.service"
 }

@@ -298,6 +298,25 @@ The official Android app (`ai.opencode.mobilecode`) speaks the same v2 HTTP/SSE 
 ANTEX_BIND=0.0.0.0 ANTEX_PAIRING=1 antex serve 41999
 ```
 
+The Arch package also installs a systemd **user** unit (`/usr/lib/systemd/user/antex.service`) that runs the same command on port `42100`. It is not enabled by the package:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now antex.service
+journalctl --user -u antex -n 12 --no-pager   # startup pairing links
+```
+
+`loginctl enable-linger "$USER"` keeps it running after logout; otherwise it follows the login session. Manage it with `systemctl --user status|restart|stop|disable --now antex.service`. For a source install, copy `packaging/antex.service` to `~/.config/systemd/user/antex.service` first.
+
+Ask the running service for a fresh link and terminal QR (the QR carries `{"code","urls"}`, the same shape the official app scans):
+
+```sh
+antex pair              # packaged service, port 42100
+antex pair 41999        # a manually started serve
+```
+
+`ANTEX_PAIR_URL=https://<host>` points `antex pair` at a different base URL.
+
 The shim prints one pairing URL for each reachable LAN/overlay address. Paste one into the app (Add Server → paste pairing link), or enter the address manually and use the token from `$ANTE_HOME/.antex-pairing.json` as the password. A code is single-use and expires after ten minutes; the token survives restarts. `ANTEX_TOKEN` sets a fixed token instead of pairing. Plain HTTP is accepted only on private/overlay networks; use HTTPS or a Tailscale Serve front end elsewhere.
 
 Behind Tailscale Serve, keep the shim on loopback and advertise the HTTPS origin:
@@ -346,6 +365,25 @@ antex-tui --server http://127.0.0.1:41999     # 终端 B：客户端
 ```sh
 ANTEX_BIND=0.0.0.0 ANTEX_PAIRING=1 antex serve 41999
 ```
+
+Arch 包还会装一个 systemd **user** unit（`/usr/lib/systemd/user/antex.service`），用同一组参数跑在 `42100` 端口；包不会自动启用：
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now antex.service
+journalctl --user -u antex -n 12 --no-pager   # 启动时的配对链接
+```
+
+`loginctl enable-linger "$USER"` 可让它在登出后继续跑；不设就跟随登录会话。日常管理：`systemctl --user status|restart|stop|disable --now antex.service`。从源码安装则先把 `packaging/antex.service` 复制到 `~/.config/systemd/user/antex.service`。
+
+向运行中的服务要一张新的链接和二维码（二维码内容是官方向量的 `{"code","urls"}`，App 直接扫）：
+
+```sh
+antex pair              # 包里的服务，端口 42100
+antex pair 41999        # 手动起的 serve
+```
+
+`ANTEX_PAIR_URL=https://<host>` 可让 `antex pair` 连别的地址。
 
 启动时会为每个可达的局域网/ Overlay 地址打印一条配对链接。在 App 的 Add Server 里粘贴任意一条，或手动填地址、把 `$ANTE_HOME/.antex-pairing.json` 里的 token 当密码。配对码单次有效、十分钟过期；token 重启后复用。想用固定 token 就设 `ANTEX_TOKEN`，不启用配对。明文 HTTP 只允许私网/Overlay 地址；公网入口请用 HTTPS 或 Tailscale Serve。
 

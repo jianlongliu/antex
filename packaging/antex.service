@@ -1,0 +1,27 @@
+# Installed by the antex package at /usr/lib/systemd/user/antex.service.
+# Enable with: systemctl --user enable --now antex.service
+#
+# This is the phone/web client endpoint: the shim listens on the LAN, issues a
+# one-time pairing code at startup, and requires the resulting token from
+# non-loopback clients. It is not enabled by default.
+[Unit]
+Description=antex shim server (opencode v2 API over Ante)
+Documentation=https://github.com/jianlongliu/antex
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/antex serve 42100
+Environment=ANTE_TELEMETRY=off
+Environment=ANTEX_BIND=0.0.0.0
+Environment=ANTEX_PAIRING=1
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

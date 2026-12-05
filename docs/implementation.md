@@ -170,6 +170,36 @@ Ante 的权限模式由环境变量决定：`SHIM_PERMISSION_MODE=strict|auto|yo
 - **重新出首页截图**（README 顶部那张）：`uv run --with pyte script/shot-home.py --cmd "./target/release/antex 41994" --out docs/home.png`（`uv` 已装，直接跑；不用 uv 就走上条的一次性 venv：`/tmp/tuivenv/bin/python`）。**用 `env -i … ANTE_HOME=<空目录>` 起一个干净环境**：垫片按「有凭证」筛模型列表，环境里带着 `DEEPSEEK_API_KEY` 之类就画上模型名，而这张图只该有 `Auto`（完整命令见 README 那条 caption）。它跑 PTY、用 pyte 把屏幕（含 24 位色）还原出来，再交给 ImageMagick 的 Pango 渲染；字体取 ghostty 的 `GoogleSansCode Nerd Font Mono`，底色取 `ghostty +show-config`（TUI 把页面底色留给终端，硬编码就会跟真实观感对不上）。**方块字要贴死**：`-interline-spacing` 默认 `-4`（负值收掉行缝），否则 logo 会出现横纹。**另一个坑**：pyte 的 24 位色是**不带 `#` 的裸十六进制**（`ffffff`），当成颜色名解析会全部落空、整张图退化成单色——看着像「主题没生效」，其实是解析写错了。
 - 垫片自己的开关：`ANTE_SHIM_TRACE=<文件>`（记 Ante 事件全文 + 垫片发布的事件）、`SHIM_PERMISSION_MODE=strict|auto|yolo`、`SHIM_SKIP_EVENTS=`、`SHIM_TOOL_EVENTS=`。
 
+## 常驻服务（systemd user）
+
+Arch 包安装 `/usr/lib/systemd/user/antex.service`，默认**不启用**。unit 运行
+`/usr/bin/antex serve 42100`，环境是 `ANTEX_BIND=0.0.0.0`、`ANTEX_PAIRING=1`、
+`ANTE_TELEMETRY=off`；`Restart=on-failure`，`StartLimitIntervalSec=60` /
+`StartLimitBurst=5`，`WantedBy=default.target`。启用后跟随登录会话；执行
+`loginctl enable-linger "$USER"` 可让它在登出/重启后继续运行。
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now antex.service
+systemctl --user status antex.service
+systemctl --user restart antex.service
+systemctl --user stop antex.service
+systemctl --user disable --now antex.service
+```
+
+**配对。** 服务启动时把链接和终端 QR 打到 journal；运行中要新码时用
+`antex pair`（默认端口 42100，也可 `antex pair <PORT>` 或设
+`ANTEX_PAIR_URL`）。命令请求 `GET /api/experimental/pairing`：这个路由只接受
+loopback 客户端，向当前进程要一张新码，打印链接和二维码；二维码内容是
+`{"code","urls"}`，排除回环地址，App 的扫码器直接认。配对码单次有效、十分钟
+过期；token 保存在 `$ANTE_HOME/.antex-pairing.json`（0600），服务重启后继续
+有效，已配过的客户端不用重配。
+
+**边界。** unit 只装 Linux 的 systemd user 版本，macOS 没有 systemd，仍用
+`antex serve` 或 launchd；从源码安装时把 `packaging/antex.service` 复制到
+`~/.config/systemd/user/antex.service`。一个 `antex` 进程只驱动一条 live 会话，
+不要让 TUI 和手机同时操作同一条会话。
+
 ## 下一步
 
 **这里只放手上的活与开放问题；功能缺口（空框）看 [README](../README.md)「状态」清单。**
