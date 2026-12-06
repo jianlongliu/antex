@@ -1190,6 +1190,10 @@ enum Link {
     Down { reason: String, since: i64, attempt: u32 },
 }
 
+fn link_is_down(link: &Link) -> bool {
+    matches!(link, Link::Down { .. })
+}
+
 impl Link {
     fn reason(&self) -> String {
         match self {
@@ -8204,8 +8208,18 @@ async fn session_prompt(
                 json!({ "sessionID": id, "inboxID": user_id, "delivery": "queue" }),
                 &id,
             );
-            log_line(&format!("ante: 与 Ante 未连接（{reason}），这条消息排进队列等重连"));
-            announce_offline(&store, &id, &reason, None);
+            // A runtime that was just created starts in `Connecting`; the first
+            // prompt can land before its Ante child has finished the handshake.
+            // That is not an outage: the queued prompt is flushed moments later
+            // by `flush_after_reconnect`. Only announce a failure once the link
+            // has actually gone down, otherwise every new session flashes a
+            // "backend dropped" error at the user.
+            if link_is_down(&store.ante.link()) {
+                log_line(&format!("ante: 与 Ante 未连接（{reason}），这条消息排进队列等重连"));
+                announce_offline(&store, &id, &reason, None);
+            } else {
+                log_line("ante: 首次连接中，消息先排队，连上就发");
+            }
         }
     }
     // A session that just became live may still carry a queue from before.
@@ -9421,6 +9435,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_down_link_counts_as_an_outage() {
+        assert!(!link_is_down(&Link::Connecting));
+        assert!(!link_is_down(&Link::Up));
+        assert!(link_is_down(&Link::Down {
+            reason: "gone".to_string(),
+            since: 1,
+            attempt: 1,
+        }));
+    }
+
+    #[test]
     fn reconnect_backoff_grows_then_holds() {
         // The first retry is quick — a host restarted by hand comes back at once.
         assert_eq!(reconnect_delay(1), 1.0);
@@ -9633,6 +9658,46 @@ mod tests {
             let queued = store.queued("ses_b");
             assert_eq!(queued.len(), 1);
             assert_eq!(queued[0]["delivery"], json!("queue"));
+        });
+    }
+
+    #[test]
+    fn a_fresh_runtime_queues_without_announcing_an_outage() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let store = Store::new();
+            let mut rt = store.clone();
+            rt.session = Some("ses_fresh".to_string());
+            rt.runtimes = Arc::new(Mutex::new(HashMap::new()));
+            rt.closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            rt.ante = Ante::new();
+            store.runtimes.lock().unwrap().insert("ses_fresh".to_string(), rt);
+
+            let mut feed = store.events.subscribe();
+            let prompt = json!({ "text": "第一条", "id": "msg_fresh", "delivery": "steer" });
+            let _ = session_prompt(
+                State(store.clone()),
+                Path("ses_fresh".to_string()),
+                Json(prompt),
+            )
+            .await;
+
+            assert_eq!(store.queued("ses_fresh")[0]["delivery"], json!("queue"));
+            let mut kinds = Vec::new();
+            while let Ok(event) = feed.try_recv() {
+                kinds.push(event["type"].as_str().unwrap_or("").to_string());
+            }
+            assert!(
+                !kinds.iter().any(|kind| kind == "session.execution.failed"),
+                "a first connection must not be reported as an outage: {kinds:?}"
+            );
+            assert!(
+                kinds.iter().any(|kind| kind == "session.inbox.delivery.changed"),
+                "the queued receipt should still be visible: {kinds:?}"
+            );
         });
     }
 
