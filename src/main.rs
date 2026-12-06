@@ -1035,6 +1035,19 @@ impl ExecutionPhase {
     }
 }
 
+/// The event schema only accepts four interruption reasons. Ante reports
+/// free-form text (`"turn cancelled"` today), so normalize it while keeping the
+/// original in the status detail. `superseded` is the one value clients use to
+/// decide the session did *not* end.
+fn interrupted_reason(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("superseded") => "superseded",
+        Some("shutdown") => "shutdown",
+        Some("inactivity") => "inactivity",
+        _ => "user",
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ExecutionStatus {
     phase: ExecutionPhase,
@@ -1818,9 +1831,37 @@ impl Store {
             .and_then(|deliveries| deliveries.get(inbox_id).cloned())
     }
 
-    fn remember_delivery(&self, inbox_id: &str, item: Value) {
+    fn remember_delivery(&self, inbox_id: &str, mut item: Value) {
+        // The receipt is for idempotency, not the attachment cache: inline
+        // base64 can be tens of megabytes and would make the map grow without
+        // bound. The client already holds its own copy of the files.
+        if let Some(payload) = item.get_mut("payload").and_then(Value::as_object_mut) {
+            payload.insert("files".to_string(), json!([]));
+        }
         if let Ok(mut deliveries) = self.deliveries.lock() {
             deliveries.insert(inbox_id.to_string(), item);
+        }
+    }
+
+    /// Atomically reserve an id before the prompt is staged. The placeholder is
+    /// what a concurrent retry sees; the full receipt replaces it once the
+    /// message has been published. Without this, two requests could both pass a
+    /// separate lookup and enqueue the same text twice.
+    fn claim_delivery(&self, inbox_id: &str, placeholder: Value) -> bool {
+        let Ok(mut deliveries) = self.deliveries.lock() else {
+            return false;
+        };
+        if deliveries.contains_key(inbox_id) {
+            return false;
+        }
+        deliveries.insert(inbox_id.to_string(), placeholder);
+        true
+    }
+
+
+    fn forget_deliveries(&self, session: &str) {
+        if let Ok(mut deliveries) = self.deliveries.lock() {
+            deliveries.retain(|_, item| item["sessionID"] != session);
         }
     }
 
@@ -3507,14 +3548,20 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             continue;
         };
         // A turn names itself on both ends. If its `TurnStart` was seen under
-        // one session and `active` has since moved, the end still belongs to
-        // the session that started it; filing it under the new one leaves the
-        // old session's client spinner up forever.
-        let session = if let Evt::TurnEnd { turn_id, .. } = &msg.event {
-            let key = turn_id.to_string();
-            turn_sessions.remove(&key).unwrap_or(active_session)
-        } else {
-            active_session
+        // one session and `active` has since moved, the end — and the pause or
+        // resume in between — still belongs to the session that started the
+        // turn; filing it under the new one leaves the old session's client
+        // spinner up forever and can strand the new one in Waiting.
+        let session = match &msg.event {
+            Evt::TurnEnd { turn_id, .. } => {
+                let key = turn_id.to_string();
+                turn_sessions.remove(&key).unwrap_or(active_session)
+            }
+            Evt::TurnPause { turn_id, .. } | Evt::TurnResume { turn_id } => {
+                let key = turn_id.to_string();
+                turn_sessions.get(&key).cloned().unwrap_or(active_session)
+            }
+            _ => active_session,
         };
         // The session this connection was switching to never opened, so the
         // prompts the flush just handed over went to a session that does not
@@ -4186,17 +4233,14 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         ensure_step!();
                         mark_streamed!();
                     }
-                    let detail = interrupted_detail
-                        .clone()
-                        .unwrap_or_else(|| "turn interrupted".to_string());
                     store.publish_durable(
                         "session.step.failed",
                         json!({
                             "sessionID": session,
                             "assistantMessageID": message_id,
                             "error": {
-                                "type": "interrupted",
-                                "message": format!("Turn interrupted: {detail}"),
+                                "type": "aborted",
+                                "message": "Step interrupted",
                             },
                             "executed": false,
                         }),
@@ -4265,7 +4309,10 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         .unwrap_or_else(|| "turn interrupted".to_string());
                     store.publish_durable(
                         "session.execution.interrupted",
-                        json!({ "sessionID": session, "reason": reason }),
+                        json!({
+                            "sessionID": session,
+                            "reason": interrupted_reason(Some(reason.as_str())),
+                        }),
                         &session,
                     );
                 } else {
@@ -4601,6 +4648,21 @@ async fn session_compact(
     Path(id): Path<String>,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, (axum::http::StatusCode, String)> {
+    // `Op::Compact` acts on the one live Ante session. Refuse a target that is
+    // not live, and never move `active` under a running turn: both would file
+    // the compaction/pause events under the wrong session.
+    if store.ante.busy() {
+        return Err((
+            axum::http::StatusCode::CONFLICT,
+            "Wait for the running turn before compacting".to_string(),
+        ));
+    }
+    if store.ante.live_id().as_deref() != Some(id.as_str()) {
+        return Err((
+            axum::http::StatusCode::CONFLICT,
+            "Switch to this session before compacting".to_string(),
+        ));
+    }
     if let Some(ops) = store.ante.ops.lock().await.clone() {
         let op = Op::Compact { instructions: None };
         if let Err(err) = ops.send(ante_sdk::protocol::op_msg(op)).await {
@@ -5128,9 +5190,11 @@ async fn mcp_runtime_unsupported(Path(server): Path<String>) -> Response {
 async fn session_wait(State(store): State<Store>, Path(id): Path<String>) -> Response {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
-        let active = store.ante.execution_active(&id)
-            || (store.ante.busy()
-                && store.ante.live_id().as_deref() == Some(id.as_str()));
+        // Keep the global turn check: interrupt and rewind still act on the one
+        // live Ante turn, and a wait for B must not return before A settles.
+        // The per-session check covers a queued session whose phase was already
+        // recorded but whose global busy flag has not flipped yet.
+        let active = store.ante.busy() || store.ante.execution_active(&id);
         if !active {
             return axum::http::StatusCode::NO_CONTENT.into_response();
         }
@@ -6051,6 +6115,7 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
     }
     log_line(&format!("session: 删除会话 {id}（存档 {archive}，即 ~/.ante/sessions/{archive}/）"));
     store.ante.clear_execution(&id);
+    store.forget_deliveries(&id);
     store.publish_durable("session.deleted", json!({ "sessionID": id }), &id);
     axum::http::StatusCode::NO_CONTENT.into_response()
 }
@@ -6923,15 +6988,6 @@ fn replay_session(id: &str, handed: &[(String, String)]) -> Vec<Value> {
                         if reason == "superseded"
                 );
                 let terminal_interrupted = interrupted && !superseded;
-                let interrupted_detail = match &status {
-                    ante_sdk::protocol::TurnEndStatus::Interrupted { reason } => Some(
-                        reason
-                            .clone()
-                            .filter(|reason| !reason.is_empty())
-                            .unwrap_or_else(|| "turn interrupted".to_string()),
-                    ),
-                    _ => None,
-                };
                 // A cancelled turn can consist of reasoning alone. Open its step
                 // here so the error has a row to land on instead of leaving a
                 // half-sentence that looks like a complete answer.
@@ -6947,12 +7003,9 @@ fn replay_session(id: &str, handed: &[(String, String)]) -> Vec<Value> {
                         json!(if failed || terminal_interrupted { "error" } else { "stop" });
                     messages[fold.message]["time"]["completed"] = json!(created);
                     if terminal_interrupted {
-                        let detail = interrupted_detail
-                            .clone()
-                            .unwrap_or_else(|| "turn interrupted".to_string());
                         messages[fold.message]["error"] = json!({
-                            "type": "interrupted",
-                            "message": format!("Turn interrupted: {detail}"),
+                            "type": "aborted",
+                            "message": "Step interrupted",
                         });
                     }
                 }
@@ -7704,10 +7757,19 @@ async fn session_prompt(
         .map(str::to_string)
         .unwrap_or_else(|| uid("msg"));
     // The mobile client treats the prompt POST as idempotent and retries it with
-    // the same message id after a tunnel/HTTP timeout. If this process already
-    // accepted that id, return the original item instead of enqueueing and
-    // steering the same text a second time.
-    if let Some(previous) = store.delivery(&user_id) {
+    // the same message id after a tunnel/HTTP timeout. Reserve the id atomically
+    // before attachment staging; a concurrent retry gets the placeholder or the
+    // finished receipt, never a second queue entry.
+    let claim = json!({
+        "id": user_id,
+        "sessionID": id,
+        "time": { "created": now_ms() },
+        "type": "user",
+        "payload": { "text": text, "files": [], "agents": [], "skills": [] },
+        "delivery": delivery,
+    });
+    if !store.claim_delivery(&user_id, claim.clone()) {
+        let previous = store.delivery(&user_id).unwrap_or(claim);
         log_line(&format!("ante: 重复的 prompt {user_id}，返回已受理状态"));
         return Json(json!({ "data": previous }));
     }
@@ -9243,7 +9305,7 @@ mod tests {
             let turn_id = ante_sdk::protocol::Id::new("op_t");
 
             tx.send(ante_sdk::protocol::event_msg(
-                Evt::TurnStart { turn_id: turn_id.clone() },
+                Evt::TurnStart { turn_id },
                 None,
             ))
             .expect("queue turn start");
@@ -9458,11 +9520,12 @@ mod tests {
         ]);
         let interrupted = step_events(&seen, "session.execution.interrupted");
         assert_eq!(interrupted.len(), 1);
-        assert_eq!(interrupted[0]["data"]["reason"], json!("turn cancelled"));
+        assert_eq!(interrupted[0]["data"]["reason"], json!("user"));
         assert!(step_events(&seen, "session.execution.succeeded").is_empty());
         let failed = step_events(&seen, "session.step.failed");
         assert_eq!(failed.len(), 1, "the interrupted step must carry its error");
-        assert_eq!(failed[0]["data"]["error"]["type"], json!("interrupted"));
+        assert_eq!(failed[0]["data"]["error"]["type"], json!("aborted"));
+        assert_eq!(failed[0]["data"]["error"]["message"], json!("Step interrupted"));
     }
 
     #[test]
@@ -9487,6 +9550,31 @@ mod tests {
         let status = store.ante.execution_json("ses_running");
         assert_eq!(status["phase"], json!("interrupted"));
         assert_eq!(status["detail"], json!("turn cancelled"));
+    }
+
+    #[test]
+    fn session_wait_holds_for_the_global_turn_even_for_another_session() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let store = Store::new();
+            store.ante.set_busy(true);
+            let wait_store = store.clone();
+            let wait = tokio::spawn(async move {
+                session_wait(State(wait_store), Path("ses_b".to_string()))
+                    .await
+                    .status()
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            assert!(
+                !wait.is_finished(),
+                "waiting on B must not return while A is still running"
+            );
+            store.ante.set_busy(false);
+            assert_eq!(wait.await.expect("wait task"), axum::http::StatusCode::NO_CONTENT);
+        });
     }
 
     #[test]
@@ -10384,7 +10472,8 @@ mod tests {
         let assistant = &rows[1];
         assert_eq!(assistant["type"], json!("assistant"));
         assert_eq!(assistant["finish"], json!("error"));
-        assert_eq!(assistant["error"]["type"], json!("interrupted"));
+        assert_eq!(assistant["error"]["type"], json!("aborted"));
+        assert_eq!(assistant["error"]["message"], json!("Step interrupted"));
         assert_eq!(assistant["content"][0]["type"], json!("reasoning"));
         assert_eq!(assistant["content"][0]["text"], json!("If the cursor is wrong,"));
         let _ = std::fs::remove_dir_all(&dir);
