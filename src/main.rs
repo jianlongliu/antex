@@ -996,6 +996,53 @@ fn uid(prefix: &str) -> String {
     format!("{prefix}_{:016x}{:04x}", now_ms(), n)
 }
 
+/// What the agent is doing in one session, as the shim knows it. This is the
+/// authoritative state a reconnecting client reads; the SSE execution events are
+/// only the live notification of the same transitions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecutionPhase {
+    Idle,
+    Running,
+    WaitingApproval,
+    WaitingInput,
+    Retrying,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+impl ExecutionPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::WaitingApproval => "waiting_approval",
+            Self::WaitingInput => "waiting_input",
+            Self::Retrying => "retrying",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    /// A session the Home drawer should draw as active. Completed and failed
+    /// turns are not active; waiting for the user still is.
+    fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Running | Self::WaitingApproval | Self::WaitingInput | Self::Retrying
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ExecutionStatus {
+    phase: ExecutionPhase,
+    turn: Option<String>,
+    detail: Option<String>,
+    updated: i64,
+}
+
 /// The Ante side of the shim: one connection, driven from two places — the
 /// event pump reads it, request handlers write to it.
 #[derive(Clone)]
@@ -1070,6 +1117,10 @@ struct Ante {
     /// A turn is running. Decides between handing text to Ante as a queued input
     /// and steering it into the turn already in flight.
     busy: Arc<std::sync::atomic::AtomicBool>,
+    /// The last execution phase reported for each session. Unlike `busy` (one
+    /// global turn for the single Ante connection), this is what survives a
+    /// client reconnect and answers `/api/session/active` and `/api/session/{id}`.
+    execution: Arc<Mutex<HashMap<String, ExecutionStatus>>>,
     /// What each session is running, per session, keyed by the client's id.
     ///
     /// `model`/`effort` above are process-wide — they answer "what did the client
@@ -1197,6 +1248,7 @@ impl Ante {
             effort: Arc::new(Mutex::new(None)),
             last_user: Arc::new(Mutex::new(String::new())),
             busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            execution: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::new(Mutex::new(HashMap::new())),
             archives: Arc::new(Mutex::new(HashMap::new())),
             skills: Arc::new(Mutex::new(Vec::new())),
@@ -1361,6 +1413,78 @@ impl Ante {
 
     fn set_busy(&self, value: bool) {
         self.busy.store(value, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Record the authoritative phase for one session. The phase is updated on
+    /// the same Ante events that publish the live execution events, so a client
+    /// that reconnects can read the current state instead of replaying a missed
+    /// `execution.succeeded`/`interrupted`.
+    fn set_execution(
+        &self,
+        session: &str,
+        phase: ExecutionPhase,
+        turn: Option<String>,
+        detail: Option<String>,
+    ) {
+        if let Ok(mut states) = self.execution.lock() {
+            states.insert(
+                session.to_string(),
+                ExecutionStatus { phase, turn, detail, updated: now_ms() },
+            );
+        }
+    }
+
+    fn execution(&self, session: &str) -> ExecutionStatus {
+        self.execution
+            .lock()
+            .ok()
+            .and_then(|states| states.get(session).cloned())
+            .unwrap_or(ExecutionStatus {
+                phase: ExecutionPhase::Idle,
+                turn: None,
+                detail: None,
+                updated: 0,
+            })
+    }
+
+    fn execution_json(&self, session: &str) -> Value {
+        let state = self.execution(session);
+        json!({
+            "phase": state.phase.as_str(),
+            "turnID": state.turn,
+            "detail": state.detail,
+            "updated": state.updated,
+        })
+    }
+
+    /// Sessions the Home drawer should mark as active. Deliberately not the
+    /// live session: `live` only says which conversation the connection is
+    /// pointed at, while a completed turn still leaves it pointing there.
+    fn active_execution_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .execution
+            .lock()
+            .ok()
+            .map(|states| {
+                states
+                    .iter()
+                    .filter(|(_, state)| state.phase.is_active())
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        ids.sort();
+        ids
+    }
+
+    fn execution_active(&self, session: &str) -> bool {
+        self.execution(session).phase.is_active()
+    }
+
+    fn clear_execution(&self, session: &str) {
+        if let Ok(mut states) = self.execution.lock() {
+            states.remove(session);
+        }
     }
 
     /// The session the live connection drives, as the client names it.
@@ -1597,6 +1721,10 @@ struct Store {
     /// transcript, so the repeat would shove it past the reply it had just been
     /// placed in front of.
     delivered: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Accepted prompts, keyed by the client's message id. A POST that times out
+    /// is retried by the mobile client with the same id; returning the stored
+    /// item makes that retry idempotent instead of enqueueing the text twice.
+    deliveries: Arc<Mutex<HashMap<String, Value>>>,
     /// Questions Ante asked and is still waiting on, keyed by the form id the
     /// client was given. A call shows up in the tool cell as "Asked N questions"
     /// — the options live in opencode's *form* prompt — so the call is mirrored
@@ -1621,6 +1749,7 @@ impl Store {
             acked: Arc::new(Mutex::new(HashMap::new())),
             sent: Arc::new(Mutex::new(HashMap::new())),
             delivered: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            deliveries: Arc::new(Mutex::new(HashMap::new())),
             forms: Arc::new(Mutex::new(HashMap::new())),
             dirs: Arc::new(Mutex::new(HashMap::new())),
             events,
@@ -1679,6 +1808,20 @@ impl Store {
             .ok()
             .and_then(|queues| queues.get(session).cloned())
             .unwrap_or_default()
+    }
+
+    /// The accepted prompt with this client id, if this process has seen it.
+    fn delivery(&self, inbox_id: &str) -> Option<Value> {
+        self.deliveries
+            .lock()
+            .ok()
+            .and_then(|deliveries| deliveries.get(inbox_id).cloned())
+    }
+
+    fn remember_delivery(&self, inbox_id: &str, item: Value) {
+        if let Ok(mut deliveries) = self.deliveries.lock() {
+            deliveries.insert(inbox_id.to_string(), item);
+        }
     }
 
     /// Re-label a held prompt. Steering one does not deliver it — it moves it from
@@ -3195,6 +3338,14 @@ fn current_permission_mode(store: &Store) -> PermissionMode {
 /// Put "the backend is gone" in front of the user, in the place they are
 /// already looking.
 fn announce_offline(store: &Store, session: &str, reason: &str, open_message: Option<&str>) {
+    // The throttled row is cosmetic; the phase is authoritative and must settle
+    // even when a second outage notice is suppressed.
+    store.ante.set_execution(
+        session,
+        ExecutionPhase::Failed,
+        None,
+        Some(reason.to_string()),
+    );
     if !store.ante.notice_due(OFFLINE_NOTICE_FLOOR) {
         return;
     }
@@ -3672,6 +3823,12 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             Evt::TurnStart { turn_id } => {
                 turn = turn_id.to_string();
                 turn_sessions.insert(turn.clone(), session.clone());
+                store.ante.set_execution(
+                    &session,
+                    ExecutionPhase::Running,
+                    Some(turn.clone()),
+                    None,
+                );
                 // Which prompt started this turn decides whether `/undo` can name
                 // it later. Ante reports the turn's id, not the message's, and the
                 // two are unrelated strings — so the pair is recorded here, where
@@ -3816,6 +3973,12 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                 {
                     form["location"] = loc_plain();
                     store.hold_form(form.clone());
+                    store.ante.set_execution(
+                        &session,
+                        ExecutionPhase::WaitingInput,
+                        Some(turn.clone()),
+                        Some("Waiting for the user's answer".to_string()),
+                    );
                     store.publish_located("form.created", json!({ "form": form }));
                 }
             }
@@ -3990,12 +4153,61 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             }
             Evt::TurnEnd { status, .. } => {
                 let failed = matches!(status, ante_sdk::protocol::TurnEndStatus::Error(_));
+                // A steer interrupts the current step with `superseded` and
+                // starts the next one; that is not a terminal interruption.
+                let interrupted = matches!(
+                    &status,
+                    ante_sdk::protocol::TurnEndStatus::Interrupted { .. }
+                );
+                let superseded = matches!(
+                    &status,
+                    ante_sdk::protocol::TurnEndStatus::Interrupted { reason: Some(reason) }
+                        if reason == "superseded"
+                );
+                let terminal_interrupted = interrupted && !superseded;
+                let interrupted_detail = match &status {
+                    ante_sdk::protocol::TurnEndStatus::Interrupted { reason } => Some(
+                        reason
+                            .clone()
+                            .filter(|reason| !reason.is_empty())
+                            .unwrap_or_else(|| "turn interrupted".to_string()),
+                    ),
+                    _ => None,
+                };
                 // The turn is over either way — the TUI is taking input again.
                 herdr::report("idle", None, Some(&session));
+                // An interrupted turn used to close like a successful one, so a
+                // half-written reasoning block looked like a finished answer. Put
+                // the interruption on the step itself before closing it; the
+                // transcript fold does the same for a reconnect read.
+                if terminal_interrupted {
+                    if !step_open {
+                        step_anchor = now_ms();
+                        ensure_step!();
+                        mark_streamed!();
+                    }
+                    let detail = interrupted_detail
+                        .clone()
+                        .unwrap_or_else(|| "turn interrupted".to_string());
+                    store.publish_durable(
+                        "session.step.failed",
+                        json!({
+                            "sessionID": session,
+                            "assistantMessageID": message_id,
+                            "error": {
+                                "type": "interrupted",
+                                "message": format!("Turn interrupted: {detail}"),
+                            },
+                            "executed": false,
+                        }),
+                        &session,
+                    );
+                }
                 // Whatever is still open is the turn's last step -- the one the
-                // client hangs `· N tok/s` on. A failure ends it too, so the row
-                // shows what it managed instead of hanging on a spinner.
-                close_step!(if failed { "error" } else { "stop" });
+                // client hangs `· N tok/s` on. A failure or interruption ends it
+                // too, so the row shows what it managed instead of hanging on a
+                // spinner.
+                close_step!(if failed || terminal_interrupted { "error" } else { "stop" });
                 // A turn can end on thinking alone (interrupted, or a step that
                 // never answered); the block must not be left open.
                 close_reasoning!();
@@ -4047,16 +4259,47 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                     );
                     failure = Some(error);
                 }
-                // `session.execution.failed` carries the error too — its schema
-                // requires it, and the client reads `error.message` off it.
-                store.publish_durable(
-                    if failed { "session.execution.failed" } else { "session.execution.succeeded" },
-                    match &failure {
-                        Some(error) => json!({ "sessionID": session, "error": error }),
-                        None => json!({ "sessionID": session }),
-                    },
-                    &session,
-                );
+                if interrupted {
+                    let reason = interrupted_detail
+                        .clone()
+                        .unwrap_or_else(|| "turn interrupted".to_string());
+                    store.publish_durable(
+                        "session.execution.interrupted",
+                        json!({ "sessionID": session, "reason": reason }),
+                        &session,
+                    );
+                } else {
+                    // `session.execution.failed` carries the error too — its schema
+                    // requires it, and the client reads `error.message` off it.
+                    store.publish_durable(
+                        if failed { "session.execution.failed" } else { "session.execution.succeeded" },
+                        match &failure {
+                            Some(error) => json!({ "sessionID": session, "error": error }),
+                            None => json!({ "sessionID": session }),
+                        },
+                        &session,
+                    );
+                }
+                let detail = if failed {
+                    failure
+                        .as_ref()
+                        .and_then(|error| error["message"].as_str())
+                        .map(str::to_string)
+                } else {
+                    interrupted_detail.clone()
+                };
+                let phase = if failed {
+                    ExecutionPhase::Failed
+                } else if interrupted {
+                    if superseded {
+                        ExecutionPhase::Running
+                    } else {
+                        ExecutionPhase::Interrupted
+                    }
+                } else {
+                    ExecutionPhase::Completed
+                };
+                store.ante.set_execution(&session, phase, Some(turn.clone()), detail);
                 // The turn is over: a prompt the client queued belongs now, and a
                 // steer Ante never reported is past the boundary it was waiting
                 // for, so it stops being "pending" either way.
@@ -4164,6 +4407,17 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                     store.publish_durable("session.shell.ended", payload, &session);
                 }
             }
+            // The pause is over: approval answered, question answered, or a
+            // steer folded in. The turn is working again.
+            Evt::TurnResume { turn_id } => {
+                store.ante.set_execution(
+                    &session,
+                    ExecutionPhase::Running,
+                    Some(turn_id.to_string()),
+                    None,
+                );
+                herdr::report("working", None, Some(&session));
+            }
             // Ante pauses the turn for a decision; the TUI shows this as a
             // permission prompt and answers on the reply route.
             Evt::TurnPause {
@@ -4188,11 +4442,37 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                 });
                 *store.ante.pending.lock().unwrap() = Some(PendingApproval {
                     request_id: request_id.clone(),
-                    turn_id,
+                    turn_id: turn_id.clone(),
                     tools,
                 });
+                store.ante.set_execution(
+                    &session,
+                    ExecutionPhase::WaitingApproval,
+                    Some(turn_id.to_string()),
+                    Some(waiting.clone()),
+                );
                 store.publish("permission.asked", payload);
                 herdr::report("blocked", Some(&waiting), Some(&session));
+            }
+            // A structured question is a different pause from an approval: the
+            // model may still have sibling tools running, but the turn is now
+            // waiting on the user. The form itself is opened by the AskUser tool
+            // event; this is the authoritative phase a reconnect reads.
+            Evt::TurnPause {
+                turn_id,
+                reason: TurnPauseReason::Question { .. },
+            } => {
+                store.ante.set_execution(
+                    &session,
+                    ExecutionPhase::WaitingInput,
+                    Some(turn_id.to_string()),
+                    Some("Waiting for the user's answer".to_string()),
+                );
+                herdr::report(
+                    "blocked",
+                    Some("Waiting for the user's answer"),
+                    Some(&session),
+                );
             }
             // Ante answered `Shutdown`: this connection is ending on purpose
             // rather than dying, which is worth distinguishing in the log.
@@ -4845,10 +5125,13 @@ async fn mcp_runtime_unsupported(Path(server): Path<String>) -> Response {
 /// and a turn that is still shutting down must settle before the rewind is
 /// allowed (Ante refuses one while a turn runs). The wait is bounded — a
 /// background job can keep the flag up far longer than a person will wait.
-async fn session_wait(State(store): State<Store>, Path(_id): Path<String>) -> Response {
+async fn session_wait(State(store): State<Store>, Path(id): Path<String>) -> Response {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
-        if !store.ante.busy() {
+        let active = store.ante.execution_active(&id)
+            || (store.ante.busy()
+                && store.ante.live_id().as_deref() == Some(id.as_str()));
+        if !active {
             return axum::http::StatusCode::NO_CONTENT.into_response();
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -5403,7 +5686,21 @@ async fn usage_limits() -> Json<Value> {
 /// map's only entry.
 async fn active_session(State(store): State<Store>) -> Json<Value> {
     let mut data = serde_json::Map::new();
-    if let Some(id) = store.ante.live_id() {
+    for id in store.ante.active_execution_ids() {
+        data.insert(
+            id.clone(),
+            json!({
+                "type": "root",
+                "status": store.ante.execution_json(&id)["phase"],
+            }),
+        );
+    }
+    // Older links can be busy before the first TurnStart has recorded a phase;
+    // keep them visible until that transition lands.
+    if data.is_empty()
+        && store.ante.busy()
+        && let Some(id) = store.ante.live_id()
+    {
         data.insert(id, json!({ "type": "root" }));
     }
     Json(json!({ "data": data }))
@@ -5753,6 +6050,7 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
         *live = None;
     }
     log_line(&format!("session: 删除会话 {id}（存档 {archive}，即 ~/.ante/sessions/{archive}/）"));
+    store.ante.clear_execution(&id);
     store.publish_durable("session.deleted", json!({ "sessionID": id }), &id);
     axum::http::StatusCode::NO_CONTENT.into_response()
 }
@@ -5938,6 +6236,7 @@ async fn session_create(
         sessions.push(info.clone());
     }
     store.publish_durable("session.created", json!({ "sessionID": id }), &id);
+    store.ante.set_execution(&id, ExecutionPhase::Idle, None, None);
     Json(json!({ "data": info }))
 }
 
@@ -6214,6 +6513,10 @@ async fn session_get(State(store): State<Store>, Path(id): Path<String>) -> Json
     if let Some((message_id, _)) = store.ante.staged_revert(&id) {
         info["revert"] = json!({ "messageID": message_id, "files": [] });
     }
+    // The execution phase is separate from the transcript: it is what tells a
+    // reconnecting client whether the turn is still running, waiting, or ended
+    // interrupted. Unknown fields are ignored by the current clients.
+    info["status"] = store.ante.execution_json(&id);
     // The route's schema is `{data: Session.Info}` with additionalProperties:false;
     // a bare object makes the client read `.id` off undefined.
     Json(json!({ "data": info }))
@@ -6610,12 +6913,48 @@ fn replay_session(id: &str, handed: &[(String, String)]) -> Vec<Value> {
                 // This step adds no duration of its own.
                 mark_streamed!();
                 let failed = matches!(&status, ante_sdk::protocol::TurnEndStatus::Error(_));
+                let interrupted = matches!(
+                    &status,
+                    ante_sdk::protocol::TurnEndStatus::Interrupted { .. }
+                );
+                let superseded = matches!(
+                    &status,
+                    ante_sdk::protocol::TurnEndStatus::Interrupted { reason: Some(reason) }
+                        if reason == "superseded"
+                );
+                let terminal_interrupted = interrupted && !superseded;
+                let interrupted_detail = match &status {
+                    ante_sdk::protocol::TurnEndStatus::Interrupted { reason } => Some(
+                        reason
+                            .clone()
+                            .filter(|reason| !reason.is_empty())
+                            .unwrap_or_else(|| "turn interrupted".to_string()),
+                    ),
+                    _ => None,
+                };
+                // A cancelled turn can consist of reasoning alone. Open its step
+                // here so the error has a row to land on instead of leaving a
+                // half-sentence that looks like a complete answer.
+                if terminal_interrupted && step.is_none() {
+                    ensure_step!();
+                    mark_streamed!();
+                }
                 if let Some(fold) = step.take() {
                     if let Some(tokens) = fold.tokens {
                         messages[fold.message]["tokens"] = tokens;
                     }
-                    messages[fold.message]["finish"] = json!(if failed { "error" } else { "stop" });
+                    messages[fold.message]["finish"] =
+                        json!(if failed || terminal_interrupted { "error" } else { "stop" });
                     messages[fold.message]["time"]["completed"] = json!(created);
+                    if terminal_interrupted {
+                        let detail = interrupted_detail
+                            .clone()
+                            .unwrap_or_else(|| "turn interrupted".to_string());
+                        messages[fold.message]["error"] = json!({
+                            "type": "interrupted",
+                            "message": format!("Turn interrupted: {detail}"),
+                        });
+                    }
                 }
                 // A failed turn ends with no answer at all; the log is the only
                 // place the reason survives, so it lands as its own message.
@@ -6719,11 +7058,33 @@ async fn session_message(
     Path((id, message_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, StatusCode> {
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
-    let message = replay_session(&archive, &store.handed())
+    let messages = replay_session(&archive, &store.handed());
+    if let Some(message) = messages
         .into_iter()
         .find(|message| message["id"] == message_id.as_str())
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(json!({ "data": message })))
+    {
+        return Ok(Json(json!({ "data": message })));
+    }
+    // The POST can be accepted before Ante writes the `UserInput` line. Answer
+    // the idempotent client's reconciliation read with the accepted row instead
+    // of a 404, which it would treat as "the server never got it" and retry.
+    if let Some(item) = store.delivery(&message_id)
+        && item["sessionID"] == id.as_str()
+    {
+        let payload = &item["payload"];
+        return Ok(Json(json!({
+            "data": {
+                "id": item["id"].clone(),
+                "type": "user",
+                "text": payload["text"].clone(),
+                "files": payload["files"].clone(),
+                "agents": payload["agents"].clone(),
+                "skills": payload["skills"].clone(),
+                "time": item["time"].clone(),
+            }
+        })));
+    }
+    Err(StatusCode::NOT_FOUND)
 }
 
 /// The direction a cursor was minted under, read back from its own text.
@@ -7342,6 +7703,14 @@ async fn session_prompt(
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| uid("msg"));
+    // The mobile client treats the prompt POST as idempotent and retries it with
+    // the same message id after a tunnel/HTTP timeout. If this process already
+    // accepted that id, return the original item instead of enqueueing and
+    // steering the same text a second time.
+    if let Some(previous) = store.delivery(&user_id) {
+        log_line(&format!("ante: 重复的 prompt {user_id}，返回已受理状态"));
+        return Json(json!({ "data": previous }));
+    }
     // Pasted images: the client sends inline `data:` URLs, Ante only reads
     // mentions — so the body becomes a staged copy in Ante's paste cache plus an
     // `@path` appended to the text we hand over. The client keeps its own text;
@@ -7417,6 +7786,7 @@ async fn session_prompt(
     }
     store.remember_sent(&user_id, &staged);
     store.remember_handed(&user_id, &staged);
+    store.remember_delivery(&user_id, item.clone());
     if delivery == "queue" {
         // Held, not handed over: it leaves the queue at the turn boundary — or
         // because the user steered/deleted it.
@@ -7536,9 +7906,16 @@ async fn events(State(store): State<Store>) -> Sse<impl Stream<Item = Result<Eve
         "id": "evt_0", "type": "server.connected", "created": now_ms(), "data": {},
     });
     let first = stream::once(async move { Ok(frame(&connected)) });
-    let rest = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(|item| async move {
-        item.ok().map(|event| Ok(frame(&event)))
-    });
+    // A lagged broadcast receiver has already lost events. End this SSE rather
+    // than pretending the stream is still complete: the client reconnects and
+    // performs its REST snapshot, which is the recovery path that matters on a
+    // flaky tunnel. `filter_map` used to swallow the lag and leave the client
+    // drawing stale state forever.
+    let rest = tokio_stream::StreamExt::map_while(
+        tokio_stream::wrappers::BroadcastStream::new(rx),
+        |item| item.ok(),
+    )
+    .map(|event| Ok(frame(&event)));
     Sse::new(first.chain(rest)).keep_alive(KeepAlive::default())
 }
 
@@ -9063,6 +9440,108 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_turn_is_not_reported_as_success() {
+        // A cancelled turn used to hit the `not Error` branch and publish
+        // `execution.succeeded`. That clears the spinner but erases the fact that
+        // the reply was cut off; the transcript then shows a half reasoning block
+        // as if it were a complete answer.
+        let seen = run_pump(vec![
+            turn_start(),
+            ante_sdk::protocol::Evt::Thinking("half an answer".to_string()),
+            ante_sdk::protocol::Evt::TurnEnd {
+                turn_id: ante_sdk::protocol::Id::new("op_interrupted"),
+                status: ante_sdk::protocol::TurnEndStatus::Interrupted {
+                    reason: Some("turn cancelled".to_string()),
+                },
+                steps: 1,
+            },
+        ]);
+        let interrupted = step_events(&seen, "session.execution.interrupted");
+        assert_eq!(interrupted.len(), 1);
+        assert_eq!(interrupted[0]["data"]["reason"], json!("turn cancelled"));
+        assert!(step_events(&seen, "session.execution.succeeded").is_empty());
+        let failed = step_events(&seen, "session.step.failed");
+        assert_eq!(failed.len(), 1, "the interrupted step must carry its error");
+        assert_eq!(failed[0]["data"]["error"]["type"], json!("interrupted"));
+    }
+
+    #[test]
+    fn active_sessions_follow_execution_phases_not_the_live_pointer() {
+        let store = Store::new();
+        store.ante.set_execution(
+            "ses_running",
+            ExecutionPhase::Running,
+            Some("turn_1".to_string()),
+            None,
+        );
+        store.ante.set_execution("ses_done", ExecutionPhase::Completed, None, None);
+        assert_eq!(store.ante.active_execution_ids(), vec!["ses_running".to_string()]);
+
+        store.ante.set_execution(
+            "ses_running",
+            ExecutionPhase::Interrupted,
+            Some("turn_1".to_string()),
+            Some("turn cancelled".to_string()),
+        );
+        assert!(store.ante.active_execution_ids().is_empty());
+        let status = store.ante.execution_json("ses_running");
+        assert_eq!(status["phase"], json!("interrupted"));
+        assert_eq!(status["detail"], json!("turn cancelled"));
+    }
+
+    #[test]
+    fn a_repeated_prompt_id_is_accepted_once_and_reads_back_before_the_log() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let store = Store::new();
+            *store.ante.active.lock().unwrap() = Some("ses_idem".to_string());
+            *store.ante.live.lock().unwrap() = Some("ses_idem".to_string());
+            let (op_tx, mut op_rx) = tokio::sync::mpsc::channel(8);
+            *store.ante.ops.lock().await = Some(OpSender::new(op_tx));
+
+            let prompt = json!({
+                "text": "only once",
+                "id": "msg_idem",
+                "delivery": "steer",
+            });
+            let first = session_prompt(
+                State(store.clone()),
+                Path("ses_idem".to_string()),
+                Json(prompt.clone()),
+            )
+            .await;
+            assert_eq!(first.0["data"]["id"], json!("msg_idem"));
+            let mut sent = 0;
+            while op_rx.try_recv().is_ok() {
+                sent += 1;
+            }
+            assert_eq!(sent, 2, "same-session prompt: update + input");
+
+            let second = session_prompt(
+                State(store.clone()),
+                Path("ses_idem".to_string()),
+                Json(prompt),
+            )
+            .await;
+            assert_eq!(second.0["data"]["id"], json!("msg_idem"));
+            assert!(op_rx.try_recv().is_err(), "the retry must not send another op");
+
+            // The accepted row is visible even before Ante has logged it.
+            let message = session_message(
+                State(store.clone()),
+                Path(("ses_idem".to_string(), "msg_idem".to_string())),
+            )
+            .await
+            .expect("accepted row");
+            assert_eq!(message.0["data"]["id"], json!("msg_idem"));
+            assert_eq!(message.0["data"]["text"], json!("only once"));
+        });
+    }
+
+    #[test]
     fn a_failed_turn_marks_its_error_step_too() {
         // The failure row is an assistant step of the turn like any other: the
         // client counts it, so it needs the mark or the turn shows no tok/s at all.
@@ -9868,6 +10347,46 @@ mod tests {
         assert_eq!(rows[0]["command"], json!("echo hi"));
         assert_eq!(rows[0]["output"]["output"], json!("hi\n"));
         assert!(rows[0]["shellID"].as_str().is_some_and(|id| id.starts_with("sh_")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cancelled turn can end with only a `Thinking` block. The transcript
+    /// read must mark that row as interrupted instead of letting a half-sentence
+    /// look like a complete assistant answer.
+    #[test]
+    fn an_interrupted_turn_reads_back_with_an_error() {
+        let dir = std::env::temp_dir().join(format!("antex-interrupted-replay-{}", std::process::id()));
+        let archive = "ses_interrupted_replay";
+        let sessions = dir.join("sessions").join(archive);
+        std::fs::create_dir_all(&sessions).expect("temp session dir");
+        let log = sessions.join("events.jsonl");
+        let turn = "op_01M9381WYCKCY29F4HG2TD8F31";
+        let events = [
+            json!({"timestamp":"2026-12-05T13:59:45Z","id":"evt_1","parent":turn,"event":{"UserInput":"我这边看不全内容"}}),
+            json!({"timestamp":"2026-12-05T13:59:45Z","id":"evt_2","parent":turn,"event":{"TurnStart":{"turn_id":turn}}}),
+            json!({"timestamp":"2026-12-05T13:59:51Z","id":"evt_3","parent":turn,"event":{"Thinking":"If the cursor is wrong,"}}),
+            json!({"timestamp":"2026-12-05T13:59:51Z","id":"evt_4","parent":turn,"event":{"TurnEnd":{"turn_id":turn,"status":{"Interrupted":{"reason":"turn cancelled"}},"steps":1}}}),
+        ];
+        let body = events.iter().map(|event| format!("{event}\n")).collect::<String>();
+        std::fs::write(&log, body).expect("write log");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: the lock above serialises the tests that change this variable.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+        let rows = replay_session(archive, &[]);
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert_eq!(rows.len(), 2, "one prompt and one interrupted assistant row");
+        let assistant = &rows[1];
+        assert_eq!(assistant["type"], json!("assistant"));
+        assert_eq!(assistant["finish"], json!("error"));
+        assert_eq!(assistant["error"]["type"], json!("interrupted"));
+        assert_eq!(assistant["content"][0]["type"], json!("reasoning"));
+        assert_eq!(assistant["content"][0]["text"], json!("If the cursor is wrong,"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
