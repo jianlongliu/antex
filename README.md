@@ -336,7 +336,7 @@ ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
 tailscale serve --bg http://127.0.0.1:41999
 ```
 
-Limitations: one server drives one live session; the TUI and phone can share it when both have the same session open, but switching them to different sessions will fight over `live` (true multi-session needs session-level drivers). In-session `/cd`, background shells, server media references and slash commands other than `/compact` are unsupported; `/fork` works for the current conversation or a boundary sent by this process. AskUser forms, permissions, session folders and file uploads (`$TMPDIR/uploads`) work.
+Limitations: in-session `/cd`, background shells, server media references and slash commands other than `/compact` are unsupported; `/fork` works for the current conversation or a boundary sent by this process. AskUser forms, permissions, session folders and file uploads (`$TMPDIR/uploads`) work. Sessions are independent: each has its own Ante connection, so the TUI and phone can stay on different sessions and run them concurrently. The session list reports one public id per conversation (the client id when known, otherwise Ante's archive id), so both clients address the same conversation.
 
 ## 使用
 
@@ -402,7 +402,7 @@ ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
 tailscale serve --bg http://127.0.0.1:41999
 ```
 
-限制：一个 server 只驱动一条 live 会话；TUI 和手机打开**同一条**会话时可以共用，切到不同会话会互相抢 `live`（真多会话要 session 级驱动）。会话内 `/cd`、后台 shell、服务端 media 引用、除 `/compact` 外的 slash 命令不支持；`/fork` 只支持当前会话或本进程发送过的边界。AskUser 表单、审批、会话目录和附件上传（`$TMPDIR/uploads`）可用。
+限制：会话内 `/cd`、后台 shell、服务端 media 引用、除 `/compact` 外的 slash 命令不支持；`/fork` 只支持当前会话或本进程发送过的边界。AskUser 表单、审批、会话目录和附件上传（`$TMPDIR/uploads`）可用。每个会话有独立的 Ante 连接，TUI 和手机可以停在不同会话上并发跑；会话列表对一条对话只报一个公开 id（知道客户端 id 就用它，否则用 Ante 存档 id），两端因此指向同一条会话。
 
 ---
 

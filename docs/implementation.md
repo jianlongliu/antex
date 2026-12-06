@@ -207,9 +207,9 @@ loopback 客户端，向当前进程要一张新码，打印链接和二维码�
 
 **边界。** unit 只装 Linux 的 systemd user 版本，macOS 没有 systemd，仍用
 `antex serve` 或 launchd；从源码安装时把 `packaging/antex.service` 复制到
-`~/.config/systemd/user/antex.service`。一个 `antex` 进程只驱动一条 live 会话；
-TUI 和手机打开同一条会话时可以共用同一个常驻服务，切到不同会话会互相抢
-`live`，真多会话仍需 session 级 driver。
+`~/.config/systemd/user/antex.service`。antex 为每个会话建独立 Ante 连接，
+TUI 和手机可以停在不同会话上并发跑；一条对话只报一个公开 id（`client_id.txt`
+记录客户端 id，没有时用存档 id），两端从列表打开同一行即可。
 
 ## 下一步
 
@@ -393,4 +393,4 @@ TUI 和手机打开同一条会话时可以共用同一个常驻服务，切到�
 
 要接着做，就挑 [README](../README.md)「状态」清单里 **空框** 的那几条（会话内 `/cd` 的退化方案、真多标签）；**带删除线** 的一条都别再提议——Ante 底层没有那些概念。
 
-**已知瑕疵（不影响使用）**：TUI 新建会话时 id 是**客户端本地发号**的（`packages/tui/src/component/prompt/index.tsx` 的乐观创建），Ante 那边则按自己的 id 另建一条同格式目录。于是刚建的会话在重启前只以客户端 id 存在于内存里（本进程内就按它跟踪），重启后要从列表里按 Ante 的 id 恢复——内容一直在 Ante 那条目录里，不会丢，两个 id 也不会互相冒充。
+**两套 id 的边界**：TUI 新建会话时 id 由客户端本地发号（`packages/tui/src/component/prompt/index.tsx` 的乐观创建），Ante 在 `SessionStart` 里另给存档 id。垫片把客户端 id 写进存档目录的 `client_id.txt`，会话列表以它为公开 id；服务重启后 `hydrate_aliases` 按 sidecar 恢复映射，同一 id 继续可用。没有 sidecar 的旧会话用存档 id 作为公开 id，两端从列表打开同一行即可。

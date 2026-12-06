@@ -779,6 +779,15 @@ mod tests {
     fn an_image_survives_the_cache_being_swept() {
         // `/tmp` is temporary: a reopened session has to fall back to the copy
         // archived under Ante's home, or the transcript silently loses the image.
+        // The archive is under `ANTE_HOME`, so this test owns the variable for
+        // its duration and keeps the rest of the suite from moving it.
+        let home = std::env::temp_dir().join(format!("antex-attachment-archive-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("temp home");
+        let _guard = crate::ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &home) };
+
         let mut file = data_url("image/png", &png(64, 48));
         file["name"] = json!("clipboard");
         let (sent, _, _) = stage("看这张图", std::slice::from_ref(&file));
@@ -795,6 +804,11 @@ mod tests {
 
         let archived = archive_dir().join(basename(&path));
         let _ = std::fs::remove_file(archived);
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

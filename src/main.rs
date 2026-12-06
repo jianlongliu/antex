@@ -823,7 +823,8 @@ fn active_model() -> (String, String) {
 /// record of it at all (its log opens at the prompt), so the caller supplies the
 /// fallback.
 fn session_directory(id: &str) -> Option<String> {
-    session_meta(id)?
+    let archive = archive_for_id(id).unwrap_or_else(|| id.to_string());
+    session_meta(&archive)?
         .get("dir")
         .and_then(|v| v.as_str())
         .filter(|dir| !dir.is_empty())
@@ -2028,8 +2029,13 @@ impl Store {
 
 
     fn forget_deliveries(&self, session: &str) {
+        let canonical = self.canonical_session(session);
         if let Ok(mut deliveries) = self.deliveries.lock() {
-            deliveries.retain(|_, item| item["sessionID"] != session);
+            deliveries.retain(|_, item| {
+                item["sessionID"]
+                    .as_str()
+                    .is_none_or(|owner| self.canonical_session(owner) != canonical)
+            });
         }
     }
 
@@ -2106,7 +2112,10 @@ impl Store {
                 .to_string()
         };
         if let Ok(mut acked) = self.acked.lock() {
-            acked.entry(session.to_string()).or_default().push(id.clone());
+            acked
+                .entry(self.canonical_session(session))
+                .or_default()
+                .push(id.clone());
         }
         Some(id)
     }
@@ -2243,12 +2252,12 @@ impl Store {
             return;
         }
         if let Ok(mut dirs) = self.dirs.lock() {
-            dirs.insert(session.to_string(), directory.to_string());
+            dirs.insert(self.canonical_session(session), directory.to_string());
         }
     }
 
     fn dir_for(&self, session: &str) -> Option<String> {
-        self.dirs.lock().ok()?.get(session).cloned()
+        self.dirs.lock().ok()?.get(&self.canonical_session(session)).cloned()
     }
 
     /// Forget the forms a finished tool call was holding, by the call's id.
@@ -2324,7 +2333,12 @@ impl Store {
     }
 
     fn session(&self, id: &str) -> Option<Value> {
-        self.sessions.lock().ok()?.iter().find(|s| s["id"] == id).cloned()
+        let canonical = self.canonical_session(id);
+        self.sessions.lock().ok()?.iter().find(|s| {
+            s["id"]
+                .as_str()
+                .is_some_and(|known| self.canonical_session(known) == canonical)
+        }).cloned()
     }
 
     /// The pair the client last committed (session create or a model switch),
@@ -2377,8 +2391,9 @@ impl Store {
     /// already has. Only a per-session record can answer that — the slots above
     /// are the last commit of *any* session, which is a different question.
     fn recorded_model(&self, session_id: &str) -> Option<RunningModel> {
+        let session_id = self.canonical_session(session_id);
         if let Ok(running) = self.ante.running.lock()
-            && let Some(entry) = running.get(session_id)
+            && let Some(entry) = running.get(&session_id)
         {
             return Some(entry.clone());
         }
@@ -2386,7 +2401,14 @@ impl Store {
         // created here; restored sessions have neither, and answer `None`. Nothing
         // has resolved yet, so both levels start as what was asked for.
         let sessions = self.sessions.lock().ok()?;
-        let model = sessions.iter().find(|session| session["id"] == session_id)?.get("model")?;
+        let model = sessions
+            .iter()
+            .find(|session| {
+                session["id"]
+                    .as_str()
+                    .is_some_and(|known| self.canonical_session(known) == session_id)
+            })?
+            .get("model")?;
         let wanted = model.get("variant").and_then(Value::as_str).unwrap_or("default").to_string();
         Some(RunningModel {
             provider: model.get("providerID").and_then(Value::as_str)?.to_string(),
@@ -2399,9 +2421,10 @@ impl Store {
     /// Remember what a session asked for and what it settled on, so the client's
     /// per-prompt re-commit of the same request is recognized as a no-op.
     fn remember_model(&self, session_id: &str, provider: &str, model: &str, wanted: &str, resolved: &str) {
+        let session_id = self.canonical_session(session_id);
         if let Ok(mut running) = self.ante.running.lock() {
             running.insert(
-                session_id.to_string(),
+                session_id,
                 RunningModel {
                     provider: provider.to_string(),
                     model: model.to_string(),
@@ -2416,8 +2439,9 @@ impl Store {
     /// as it was and move only what is shown. This is the rounding case, where
     /// `max` was asked for and `xhigh` is what runs.
     fn resolve_effort(&self, session_id: &str, provider: &str, model: &str, effort: &str) {
+        let session_id = self.canonical_session(session_id);
         if let Ok(mut running) = self.ante.running.lock() {
-            let entry = running.entry(session_id.to_string()).or_insert_with(|| RunningModel {
+            let entry = running.entry(session_id).or_insert_with(|| RunningModel {
                 provider: provider.to_string(),
                 model: model.to_string(),
                 wanted: effort.to_string(),
@@ -3440,9 +3464,14 @@ async fn attach_session(
     // filed under the one that was live before. Callers only arrive here when
     // the old turn is over (or there is no live turn); `session_prompt` queues
     // instead of switching while Ante is busy.
+    // Every id that reaches the connection is normalized first: the client id
+    // and Ante's archive id are two names for one conversation, and mixing them
+    // here is what made a prompt look like a switch to another session.
+    let id = store.canonical_session(id);
     if let Ok(mut active) = store.ante.active.lock() {
-        *active = Some(id.to_string());
+        *active = Some(id.clone());
     }
+    let id = id.as_str();
     // The client's id and Ante's archive name are not the same thing, so the
     // archive is looked up by mapping, not by guessing.
     let known = store.ante.archive_of(id);
@@ -3548,7 +3577,8 @@ async fn attach_session(
 /// The model a session ran, for looking up its saved level. Falls back to the
 /// one Ante is configured on when the session has no summary of its own.
 fn effort_model(store: &Store, id: &str) -> String {
-    session_meta(id).map(|meta| meta_model(&meta).1).unwrap_or_else(|| store.current_model().1)
+    let archive = store.ante.archive_of(id).unwrap_or_else(|| id.to_string());
+    session_meta(&archive).map(|meta| meta_model(&meta).1).unwrap_or_else(|| store.current_model().1)
 }
 
 /// The permission mode this session should run with: an explicit
@@ -3939,6 +3969,10 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         log_line(&format!("ante: 会话 {client} 的存档是 {archive}"));
                         store.ante.remember_archive(&client, archive.clone());
                         store.remember_runtime_alias(&client, &archive);
+                        // Persist the pair: the public id is the client's, and
+                        // after a restart the list must hand that same id back
+                        // or the next open would start a second Ante session.
+                        write_client_id(&archive, &client);
                     }
                     // What the session actually runs, effort included. A restored
                     // conversation never passed through the create route, so this
@@ -4620,13 +4654,14 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             // HTTP handler waiting for this turns the id into a session row.
             Evt::SessionForked { forked_from, session_id, .. } => {
                 let forked = session_id.to_string();
+                let parent = store.canonical_session(&forked_from.to_string());
                 log_line(&format!("ante: 会话 {forked_from} 分叉为 {forked}"));
                 if let Some(wait) = store.ante.fork_wait.lock().ok().and_then(|mut slot| slot.take()) {
                     let _ = wait.send(Ok(forked.clone()));
                 }
                 store.publish_durable(
                     "session.forked",
-                    json!({ "sessionID": forked, "parentID": forked_from.to_string() }),
+                    json!({ "sessionID": forked, "parentID": parent }),
                     &forked,
                 );
             }
@@ -4791,6 +4826,7 @@ async fn permission_reply(
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
     let store = store.session_store(&session);
+    let session = store.canonical_session(&session);
     let decision = match body.get("decision").and_then(|v| v.as_str()) {
         Some("once") => ReviewDecision::Accept,
         Some("always") => ReviewDecision::AcceptAlways,
@@ -4845,6 +4881,7 @@ async fn session_compact(
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, (axum::http::StatusCode, String)> {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     // `Op::Compact` acts on the one live Ante session. Refuse a target that is
     // not live, and never move `active` under a running turn: both would file
     // the compaction/pause events under the wrong session.
@@ -4974,6 +5011,7 @@ async fn session_fork(
     body: Option<Json<Value>>,
 ) -> Response {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     if store.ante.busy() {
         return refused(
             StatusCode::CONFLICT,
@@ -5089,6 +5127,7 @@ async fn session_model(
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
     let store = store.session_store(&session_id);
+    let session_id = store.canonical_session(&session_id);
     let model = body.get("model").cloned().unwrap_or_default();
     // A half-filled switch (or none at all) keeps Ante's own pair rather than
     // the compiled placeholder — see `attach_session` for why the placeholder
@@ -5171,7 +5210,11 @@ async fn session_model(
     // fresh switch nothing has resolved yet, so that is the requested level, and
     // Ante's echo corrects it if a provider rounds it down.
     if let Ok(mut sessions) = store.sessions.lock()
-        && let Some(info) = sessions.iter_mut().find(|s| s["id"] == session_id.as_str())
+        && let Some(info) = sessions.iter_mut().find(|s| {
+            s["id"]
+                .as_str()
+                .is_some_and(|known| store.canonical_session(known) == session_id)
+        })
     {
         info["model"] = json!({
             "id": id.clone(),
@@ -5222,12 +5265,13 @@ async fn session_agent(
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     let agent = body.get("agent").and_then(|v| v.as_str()).unwrap_or_else(|| reported_agent()).to_string();
     let mode = permission_mode_for(&agent);
     if let Ok(mut slot) = store.ante.agent.lock() {
         *slot = agent.clone();
     }
-    if store.ante.live_id().is_some()
+    if store.ante.live_id().as_deref() == Some(id.as_str())
         && let Some(ops) = store.ante.ops.lock().await.clone()
     {
         let update = ante_sdk::protocol::SessionUpdate {
@@ -5243,8 +5287,13 @@ async fn session_agent(
 
 async fn session_interrupt(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     let mut interrupted = false;
-    if let Some(ops) = store.ante.ops.lock().await.clone() {
+    // `Interrupt` reaches whichever session the one connection is driving; a
+    // request for another spelling of it must not stop an unrelated turn.
+    if store.ante.live_id().as_deref() == Some(id.as_str())
+        && let Some(ops) = store.ante.ops.lock().await.clone()
+    {
         match ops.send(ante_sdk::protocol::op_msg(Op::Interrupt)).await {
             Ok(()) => interrupted = true,
             Err(err) => eprintln!("interrupt: send failed: {err}"),
@@ -5393,6 +5442,7 @@ async fn mcp_runtime_unsupported(Path(server): Path<String>) -> Response {
 /// background job can keep the flag up far longer than a person will wait.
 async fn session_wait(State(store): State<Store>, Path(id): Path<String>) -> Response {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
         // Keep the global turn check: interrupt and rewind still act on the one
@@ -5432,6 +5482,7 @@ async fn session_shell(
     Json(body): Json<Value>,
 ) -> Response {
     let store = store.runtime_for(&id);
+    let id = store.canonical_session(&id);
     let Some(command) = body.get("command").and_then(Value::as_str).map(str::to_string) else {
         return refused(axum::http::StatusCode::BAD_REQUEST, "command is required".to_string());
     };
@@ -5557,6 +5608,7 @@ async fn session_revert_stage(
     Json(body): Json<Value>,
 ) -> Response {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     let Some(message_id) = body.get("messageID").and_then(Value::as_str) else {
         return refused(axum::http::StatusCode::BAD_REQUEST, "messageID is required".to_string());
     };
@@ -5594,6 +5646,7 @@ async fn session_revert_stage(
 /// yet), so dropping it is all a redo needs.
 async fn session_revert_clear(State(store): State<Store>, Path(id): Path<String>) -> Response {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     store.ante.clear_revert(&id);
     // Same reason as the stage: the dialog only stops hiding rows and drops its
     // "N messages will be reverted" strip when this event arrives.
@@ -5613,6 +5666,7 @@ async fn session_revert_clear(State(store): State<Store>, Path(id): Path<String>
 /// client-side truncation rides on that event rather than on this reply.
 async fn session_revert_commit(State(store): State<Store>, Path(id): Path<String>) -> Response {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     let Some((_, turn)) = store.ante.staged_revert(&id) else {
         // Nothing staged: the client commits unconditionally before submits.
         return axum::http::StatusCode::NO_CONTENT.into_response();
@@ -5621,6 +5675,12 @@ async fn session_revert_commit(State(store): State<Store>, Path(id): Path<String
         return refused(
             axum::http::StatusCode::CONFLICT,
             "Ante is still working on this session; stop it before undoing.".to_string(),
+        );
+    }
+    if store.ante.live_id().as_deref() != Some(id.as_str()) {
+        return refused(
+            axum::http::StatusCode::CONFLICT,
+            "Switch to this session before undoing.".to_string(),
         );
     }
     let Ok(turn_id) = turn.parse::<Id>() else {
@@ -6133,6 +6193,107 @@ fn safe_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// The id opencode minted for a session, written next to Ante's archive so the
+/// mapping survives a restart. The public id is this one when it exists: the
+/// creating client already uses it, and the list hands it to every other client
+/// — one id for one conversation, instead of a client id and an archive id that
+/// each client can pick independently.
+const CLIENT_ID_FILE: &str = "client_id.txt";
+
+fn client_id_file(archive: &str) -> std::path::PathBuf {
+    ante_home().join("sessions").join(archive).join(CLIENT_ID_FILE)
+}
+
+fn read_client_id(archive: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(client_id_file(archive)).ok()?;
+    let id = raw.trim();
+    // A sidecar that points at a directory of its own would make two sessions
+    // share one public id; refuse it and fall back to the archive name.
+    (safe_id(id) && id != archive && !stored_session(id)).then(|| id.to_string())
+}
+
+/// The id the session list and the clients should use. The archive name is the
+/// fallback for sessions created directly by Ante, which have no client id.
+fn public_id_for(archive: &str) -> String {
+    read_client_id(archive).unwrap_or_else(|| archive.to_string())
+}
+
+/// Persist the client id → archive pair atomically. First writer wins: if the
+/// file already names a different client, keep it and log the conflict rather
+/// than silently re-pointing a live conversation.
+fn write_client_id(archive: &str, client: &str) {
+    if !safe_id(client) || client == archive || stored_session(client) {
+        return;
+    }
+    // One public id may name only one archive; a second sidecar claiming it
+    // would make the session list show two rows with the same id.
+    if archive_for_id(client).is_some_and(|owner| owner != archive) {
+        log_line(&format!(
+            "session: 公开 id {client} 已属于另一条会话，忽略 {archive}"
+        ));
+        return;
+    }
+    let dir = ante_home().join("sessions").join(archive);
+    if !dir.is_dir() {
+        return;
+    }
+    let path = dir.join(CLIENT_ID_FILE);
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let existing = existing.trim();
+        if existing == client {
+            return;
+        }
+        if !existing.is_empty() {
+            log_line(&format!(
+                "session: {archive} 已有公开 id {existing}，忽略新的 {client}"
+            ));
+            return;
+        }
+    }
+    let tmp = dir.join(format!(".{CLIENT_ID_FILE}.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, format!("{client}\n")).is_ok() {
+        if let Err(err) = std::fs::rename(&tmp, &path) {
+            log_line(&format!("session: 写入 {archive}/{CLIENT_ID_FILE} 失败：{err}"));
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// Resolve any spelling of a session to the archive directory on disk. The
+/// sidecar is the durable half of the alias map; the runtime's in-memory map
+/// covers a session that started before the sidecar was written.
+fn archive_for_id(id: &str) -> Option<String> {
+    if stored_session(id) {
+        return Some(id.to_string());
+    }
+    let entries = std::fs::read_dir(ante_home().join("sessions")).ok()?;
+    entries.flatten().find_map(|entry| {
+        let dir = entry.file_name().to_string_lossy().into_owned();
+        (read_client_id(&dir).as_deref() == Some(id)).then_some(dir)
+    })
+}
+
+/// Load every persisted client id into the alias maps at startup, so a session
+/// opened by its public id can still be resumed after a restart.
+fn hydrate_aliases(store: &Store) {
+    let Ok(entries) = std::fs::read_dir(ante_home().join("sessions")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let archive = entry.file_name().to_string_lossy().into_owned();
+        let Some(client) = read_client_id(&archive) else {
+            continue;
+        };
+        if let Ok(mut archives) = store.ante.archives.lock() {
+            archives.insert(client.clone(), archive.clone());
+        }
+        if let Ok(mut aliases) = store.runtime_aliases.lock() {
+            aliases.insert(client.clone(), client.clone());
+            aliases.insert(archive, client);
+        }
+    }
+}
+
 /// Ante keeps its sessions on disk; opencode wants a session list, so this reads
 /// that directory and maps it into `Session.Info`.
 ///
@@ -6197,12 +6358,10 @@ fn ante_sessions() -> Vec<Value> {
                     (created, title, tokens_json(0, 0), model, provider)
                 }
             };
-            let id = meta
-                .as_ref()
-                .and_then(|meta| meta.get("id"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| dir.clone());
+            // The public id is the client's own id when the sidecar has one,
+            // so every client opening this row uses the same spelling as the
+            // runtime's key. The archive name is only the fallback.
+            let id = public_id_for(&dir);
             let directory = meta
                 .as_ref()
                 .and_then(|meta| meta.get("dir"))
@@ -6280,6 +6439,7 @@ fn warm_efforts(dirs: &[String]) {
 async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> Response {
     let shared = store.clone();
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     if !safe_id(&id) {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -6326,6 +6486,13 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
         .map(|mut queues| queues.remove(&store.canonical_session(&id)));
     if let Ok(mut archives) = store.ante.archives.lock() {
         archives.retain(|client, name| client != &id && name != &archive);
+    }
+    // The runtime aliases are the other half of the pair; leaving them behind
+    // would make a later request for the deleted id resolve to a runtime that
+    // no longer has an archive.
+    if let Ok(mut aliases) = store.runtime_aliases.lock() {
+        aliases.remove(&id);
+        aliases.remove(&archive);
     }
     // The next prompt for this id has to resolve from scratch: the archive it
     // would have resumed is the one just removed.
@@ -6570,7 +6737,9 @@ fn meta_model(meta: &Value) -> (String, String) {
 /// the saved level: the picker drew an unset override and the client, seeing
 /// nothing, re-committed "no level" and wiped it for real.
 fn session_variant(id: &str, model: &str) -> String {
-    session_variant_in(id, model, &settings())
+    // The effort log lives next to Ante's archive, not under the client id.
+    let archive = archive_for_id(id).unwrap_or_else(|| id.to_string());
+    session_variant_in(&archive, model, &settings())
 }
 
 /// [`session_variant`] against a settings snapshot, for a caller building many
@@ -6738,9 +6907,12 @@ fn recorded_effort_at(path: &std::path::Path) -> Option<String> {
 /// `/variants` selection, and a model without one shows as `Default` however hard
 /// the session is actually thinking.
 fn ante_session_info(id: &str) -> Option<Value> {
-    let meta = session_meta(id)?;
+    // `id` may be the public (client) id; the summary and the log live under
+    // Ante's archive name.
+    let archive = archive_for_id(id).unwrap_or_else(|| id.to_string());
+    let meta = session_meta(&archive)?;
     let (provider, model) = meta_model(&meta);
-    let variant = session_variant(id, &model);
+    let variant = session_variant(&archive, &model);
     let created = meta
         .get("started_time")
         .and_then(|v| v.as_str())
@@ -6754,9 +6926,9 @@ fn ante_session_info(id: &str) -> Option<Value> {
         .filter(|directory| !directory.is_empty())
         .map(str::to_string)
         .unwrap_or_else(default_directory);
-    let updated = session_updated_ms(id, created);
+    let updated = session_updated_ms(&archive, created);
     let title = {
-        let derived = derived_title(id);
+        let derived = derived_title(&archive);
         if derived == "untitled" { "Ante session".to_string() } else { derived }
     };
     Some(json!({
@@ -6780,6 +6952,7 @@ fn ante_session_info(id: &str) -> Option<Value> {
 
 async fn session_get(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     let mut info = store
         .session(&id)
         .or_else(|| ante_session_info(&id))
@@ -6793,6 +6966,9 @@ async fn session_get(State(store): State<Store>, Path(id): Path<String>) -> Json
                 &directory,
             )
         });
+    // The caller asked for this spelling; answer with it even when the info
+    // came from an in-memory row created under the other alias.
+    info["id"] = json!(id);
     // A staged undo lives in this process, and the client only learns about it
     // from the event that announced it — which is gone after a restart. Reporting
     // it here is what keeps `/redo` (and the "N messages will be reverted" strip)
@@ -7294,6 +7470,7 @@ async fn session_messages(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     // Ante's log is the transcript, live session or not: it holds every step and
     // every part of the conversation, where the shim's own store only ever held
     // the prompts it submitted. A session the client named itself lives under the
@@ -7334,6 +7511,7 @@ async fn session_message(
     Path((id, message_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, StatusCode> {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
     let messages = replay_session(&archive, &store.handed_for(&archive));
     if let Some(message) = messages
@@ -7346,7 +7524,9 @@ async fn session_message(
     // the idempotent client's reconciliation read with the accepted row instead
     // of a 404, which it would treat as "the server never got it" and retry.
     if let Some(item) = store.delivery(&id, &message_id)
-        && item["sessionID"] == id.as_str()
+        && item["sessionID"]
+            .as_str()
+            .is_some_and(|owner| store.canonical_session(owner) == id)
     {
         let payload = &item["payload"];
         return Ok(Json(json!({
@@ -7469,6 +7649,7 @@ async fn session_update(
     Json(body): Json<Value>,
 ) -> Response {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     if !safe_id(&id) {
         return bad_request(format!("unknown session id: {id}"));
     }
@@ -7489,7 +7670,11 @@ async fn session_update(
         title
     };
     if let Ok(mut sessions) = store.sessions.lock()
-        && let Some(info) = sessions.iter_mut().find(|session| session["id"].as_str() == Some(id.as_str()))
+        && let Some(info) = sessions.iter_mut().find(|session| {
+            session["id"]
+                .as_str()
+                .is_some_and(|known| store.canonical_session(known) == id)
+        })
     {
         info["title"] = json!(shown);
     }
@@ -7527,8 +7712,9 @@ async fn session_move(Path(_id): Path<String>, Json(_body): Json<Value>) -> Resp
 /// Ante's own log and is not rewritten, so both spellings answer alike.
 async fn session_export(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
-    let info = store
+    let mut info = store
         .session(&id)
         .or_else(|| ante_session_info(&id))
         .unwrap_or_else(|| {
@@ -7541,6 +7727,7 @@ async fn session_export(State(store): State<Store>, Path(id): Path<String>) -> J
                 &directory,
             )
         });
+    info["id"] = json!(id);
     let messages = replay_session(&archive, &store.handed_for(&archive));
     Json(json!({ "data": { "info": info, "messages": messages } }))
 }
@@ -7727,6 +7914,8 @@ async fn skills(
 /// is also what puts the conversation back on its feet; anything else would land
 /// in whichever session the connection happens to be driving.
 async fn flush_queue(store: &Store, session: &str) -> bool {
+    let session = store.canonical_session(session);
+    let session = session.as_str();
     if store.ante.busy() {
         return false;
     }
@@ -7785,6 +7974,7 @@ async fn flush_after_turn(store: &Store, finished: &str) {
 
 /// `GET /api/session/{id}/inbox` — what the client queued and we are holding.
 async fn session_inbox(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
+    let id = store.canonical_session(&id);
     Json(json!({ "data": store.queued(&id) }))
 }
 
@@ -7796,6 +7986,7 @@ async fn session_inbox_update(
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
     let store = store.session_store(&id);
+    let id = store.canonical_session(&id);
     let delivery = body.get("delivery").and_then(|v| v.as_str()).unwrap_or("queue").to_string();
     let Some(item) = store.queued(&id).into_iter().find(|item| item["id"] == inbox_id.as_str()) else {
         // Already handed over: the real server answers 409 for that.
@@ -7863,6 +8054,7 @@ async fn session_inbox_cancel(
     State(store): State<Store>,
     Path((id, inbox_id)): Path<(String, String)>,
 ) -> axum::http::StatusCode {
+    let id = store.canonical_session(&id);
     if store
         .queued(&id)
         .iter()
@@ -7888,6 +8080,7 @@ async fn session_inbox_cancel(
 /// answer is a bare `{data: […]}` — a `location` field fails the whole read and
 /// the session view then refuses to open.
 async fn session_forms(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
+    let id = store.canonical_session(&id);
     Json(json!({ "data": store.held_forms(&id) }))
 }
 
@@ -7920,6 +8113,7 @@ async fn session_form_cancel(
     State(store): State<Store>,
     Path((id, form_id)): Path<(String, String)>,
 ) -> axum::http::StatusCode {
+    let id = store.canonical_session(&id);
     if store
         .form(&form_id)
         .is_none_or(|form| !form_matches_session(&store, &form, &id))
@@ -7944,6 +8138,7 @@ async fn session_form_reply(
     Path((id, form_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
+    let id = store.canonical_session(&id);
     if store
         .form(&form_id)
         .is_none_or(|form| !form_matches_session(&store, &form, &id))
@@ -7996,6 +8191,11 @@ async fn session_prompt(
     // One Ante connection per session: a prompt for B gets B's own runtime and
     // event pump, so it does not queue behind A's global busy flag.
     let store = store.runtime_for(&id);
+    // Normalize before anything is keyed or published: the client id and the
+    // archive id name one conversation, and a raw comparison here is what made
+    // the same session queue itself as if it were a switch.
+    let canonical = store.canonical_session(&id);
+    let id = canonical.as_str();
     let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
     // `steer` is what the client sends by default: typed while a turn is running
     // it goes *into* that turn (Ante's own `Ctrl+S`), otherwise it starts one.
@@ -8056,7 +8256,7 @@ async fn session_prompt(
     // A's `TurnEnd` under B and left A's spinner running on the phone. Hold the
     // prompt as a queue item; the turn-end sweep starts it once A is settled.
     let live = store.ante.live_id();
-    let switching = live.as_deref() != Some(id.as_str());
+    let switching = live.as_deref() != Some(id);
     if switching && store.ante.busy() {
         if delivery != "queue" {
             log_line(&format!(
@@ -8100,7 +8300,7 @@ async fn session_prompt(
     // pending prompt from, so neither may claim delivery here.
     if let Ok(mut queues) = store.pending.lock() {
         queues
-            .entry(store.canonical_session(&id))
+            .entry(store.canonical_session(id))
             .or_default()
             .push(item.clone());
     }
@@ -8122,9 +8322,9 @@ async fn session_prompt(
     // other than the live one switches it over first. `attach_session` points
     // the pump at the target; a same-session prompt points it here because
     // there is no attach to do it.
-    let switch = store.ante.live_id().as_deref() != Some(id.as_str());
+    let switch = store.ante.live_id().as_deref() != Some(id);
     if !switch && let Ok(mut active) = store.ante.active.lock() {
-        *active = Some(id.clone());
+        *active = Some(id.to_string());
     }
     match ops {
         Some(ops) => {
@@ -8153,7 +8353,7 @@ async fn session_prompt(
                 let input = ante_sdk::protocol::op_msg(Op::UserInput(staged.clone()));
                 store.ante.note_turning(&input.id.to_string(), &user_id);
                 let fresh = store.ante.resumable_archive_of(&id).is_none();
-                attach_session(&store, &ops, &id, mode, &input.id, &user_id).await;
+                attach_session(&store, &ops, id, mode, &input.id, &user_id).await;
                 if fresh {
                     // The real server announces the title once; Ante titles from
                     // the first message too, so mirror it here.
@@ -8199,7 +8399,7 @@ async fn session_prompt(
             // 没有连接就没有正在跑的回合，`active` 可以先指向这条会话；
             // 重连后的 `attach_session` 会再确认一次。
             if let Ok(mut active) = store.ante.active.lock() {
-                *active = Some(id.clone());
+                *active = Some(id.to_string());
             }
             let reason = store.ante.link().reason();
             store.set_delivery(&id, &user_id, "queue");
@@ -8822,8 +9022,9 @@ async fn main() {
     ante_selfcheck().await;
 
     let store = Store::new();
-    // The router takes `store`, but the exit path still needs to know which
-    // session was live so it can print a resume command.
+    // Restore client id ↔ archive pairs written by earlier runs before the
+    // first client asks for anything.
+    hydrate_aliases(&store);
     let exit_store = store.clone();
     // Ante is connected lazily at startup; its events feed every opencode
     // session this shim serves.
@@ -9086,12 +9287,11 @@ async fn fallback(req: axum::extract::Request) -> Response {
 }
 
 #[cfg(test)]
+pub(crate) static ANTE_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    // `ANTE_HOME` is process-global; tests that point it at a temporary home take
-    // this lock so they cannot see each other's directory.
-    static ANTE_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn prompt_reaches_the_client_and_defaults_to_none() {
@@ -9758,6 +9958,114 @@ mod tests {
     }
 
     #[test]
+    fn session_start_persists_the_client_id_next_to_the_archive() {
+        let dir = std::env::temp_dir().join(format!("antex-session-start-sidecar-{}", std::process::id()));
+        let archive = "ses_01M9577KYYWB7B5WY9YBGVTW6D";
+        std::fs::create_dir_all(dir.join("sessions").join(archive)).expect("temp session dir");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let store = Store::new();
+            *store.ante.active.lock().unwrap() = Some("ses_client_sidecar".to_string());
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let pump_store = store.clone();
+            let pump = tokio::spawn(async move { pump_events(&pump_store, rx).await });
+            let event = serde_json::from_value(json!({
+                "SessionStart": {
+                    "model": { "id": "m" },
+                    "provider": { "id": "p", "display_name": "P", "base_url": "http://localhost" },
+                    "session_id": archive,
+                    "cwd": "/tmp",
+                    "permission_mode": "auto",
+                }
+            }))
+            .expect("SessionStart event");
+            tx.send(ante_sdk::protocol::event_msg(event, None)).expect("queue start");
+            drop(tx);
+            pump.await.expect("pump task");
+        });
+        let stored = read_client_id(archive);
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert_eq!(stored.as_deref(), Some("ses_client_sidecar"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_archive_spelling_of_the_live_session_is_not_a_switch() {
+        // The regression behind the missing phone message: the phone addressed
+        // the session by Ante's archive id while the runtime was keyed by the
+        // client id. The old raw `live != id` comparison treated that as a
+        // switch and queued the prompt behind itself for minutes.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let store = Store::new();
+            store.remember_runtime_alias("ses_client", "ses_archive");
+            let mut rt = store.clone();
+            rt.session = Some("ses_client".to_string());
+            rt.runtimes = Arc::new(Mutex::new(HashMap::new()));
+            rt.ante = Ante::new();
+            *rt.ante.active.lock().unwrap() = Some("ses_client".to_string());
+            *rt.ante.live.lock().unwrap() = Some("ses_client".to_string());
+            rt.ante.set_busy(true);
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            *rt.ante.ops.lock().await = Some(OpSender::new(tx));
+            store
+                .runtimes
+                .lock()
+                .unwrap()
+                .insert("ses_client".to_string(), rt);
+
+            let mut feed = store.events.subscribe();
+            let _ = session_prompt(
+                State(store.clone()),
+                Path("ses_archive".to_string()),
+                Json(json!({
+                    "text": "手机插嘴",
+                    "id": "msg_archive_spelling",
+                    "delivery": "steer",
+                })),
+            )
+            .await;
+
+            let sent = rx.try_recv().expect("the prompt must reach Ante");
+            assert!(
+                matches!(sent.op, ante_sdk::protocol::Op::Steer(ref text) if text == "手机插嘴"),
+                "the archive spelling must steer the live turn, got {:?}",
+                sent.op
+            );
+            assert_eq!(
+                store.queued("ses_client")[0]["delivery"],
+                json!("steer"),
+                "the prompt is held as a pending steer, not queued as another session"
+            );
+
+            let mut saw_user = false;
+            while let Ok(event) = feed.try_recv() {
+                if event["type"] == json!("message.updated") {
+                    assert_eq!(event["data"]["sessionID"], json!("ses_client"));
+                    saw_user = true;
+                }
+            }
+            assert!(saw_user, "the prompt should be announced under the live id");
+        });
+    }
+
+    #[test]
     fn every_step_of_a_turn_gets_its_streamed_marker() {
         // A turn of three steps, in the shape Ante really uses: content and usage
         // come together, the usage sits *before* the tools the call asked for, and
@@ -9907,6 +10215,78 @@ mod tests {
         store.close_runtime("ses_archive");
         assert!(store.runtimes.lock().unwrap().is_empty());
         assert!(store.existing_runtime("ses_client").is_none());
+    }
+
+    #[test]
+    fn a_persisted_client_id_is_the_sessions_public_id() {
+        let dir = std::env::temp_dir().join(format!("antex-public-id-{}", std::process::id()));
+        let archive = "ses_archive_public";
+        let client = "ses_client_public";
+        let session = dir.join("sessions").join(archive);
+        std::fs::create_dir_all(&session).expect("temp session dir");
+        std::fs::write(
+            session.join("meta.json"),
+            json!({
+                "id": archive,
+                "started_time": "2026-12-06T00:00:00Z",
+                "dir": "/tmp",
+                "model": "m",
+                "provider": "p",
+            })
+            .to_string(),
+        )
+        .expect("meta");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+        write_client_id(archive, client);
+        let listed = ante_sessions();
+        let info = ante_session_info(client).expect("client info");
+        let restored = {
+            let store = Store::new();
+            hydrate_aliases(&store);
+            (
+                store.canonical_session(archive),
+                store.ante.archive_of(client),
+            )
+        };
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert!(listed.iter().any(|session| session["id"] == json!(client)));
+        assert!(!listed.iter().any(|session| session["id"] == json!(archive)));
+        assert_eq!(info["id"], json!(client));
+        assert_eq!(restored.0, client);
+        assert_eq!(restored.1.as_deref(), Some(archive));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_client_id_sidecar_keeps_the_first_client() {
+        let dir = std::env::temp_dir().join(format!("antex-client-sidecar-{}", std::process::id()));
+        let archive = "ses_archive_sidecar";
+        std::fs::create_dir_all(dir.join("sessions").join(archive)).expect("temp session dir");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+        write_client_id(archive, "ses_client_first");
+        write_client_id(archive, "ses_client_second");
+        let stored = read_client_id(archive);
+        let public = public_id_for(archive);
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert_eq!(stored.as_deref(), Some("ses_client_first"));
+        assert_eq!(public, "ses_client_first");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
