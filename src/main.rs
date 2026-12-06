@@ -1704,11 +1704,12 @@ struct RunningModel {
 struct Store {
     ante: Ante,
     sessions: Arc<Mutex<Vec<Value>>>,
-    /// What the shim handed Ante, as (staged text, the client's message id). The
-    /// transcript is read back from Ante's log and opencode reconciles it by id,
-    /// so a prompt submitted here has to come back under the id the client is
-    /// already holding a row for.
-    handed: Arc<Mutex<Vec<(String, String)>>>,
+    /// What the shim handed Ante, as (staged text, the client's message id,
+    /// client session id). The transcript is read back from Ante's log and
+    /// opencode reconciles it by id, so a prompt submitted here has to come back
+    /// under the id the client is already holding a row for. The session key
+    /// matters once several sessions share the same prompt text.
+    handed: Arc<Mutex<Vec<(String, String, String)>>>,
     /// Prompts the client queued instead of steering. opencode's inbox lives on
     /// the server, so ours does too: the shim holds them and hands each one over
     /// at the turn boundary (or right away when the user steers it). Ante cannot
@@ -1748,6 +1749,19 @@ struct Store {
     /// session sheet, so the choice has to survive until the first prompt
     /// actually starts the session.
     dirs: Arc<Mutex<HashMap<String, String>>>,
+    /// The session this Store drives. `None` on the service's shared store;
+    /// `Some(id)` on a per-session runtime. Runtimes share the fields above but
+    /// own their Ante connection and event pump.
+    session: Option<String>,
+    /// Per-session runtimes, keyed by the client session id. Empty on a runtime
+    /// so the map cannot hold a cycle back to itself.
+    runtimes: Arc<Mutex<HashMap<String, Store>>>,
+    /// Client id ↔ Ante archive id aliases, shared by every runtime. A session
+    /// created by the client gets its archive id only at `SessionStart`; both
+    /// spellings must resolve to the same worker.
+    runtime_aliases: Arc<Mutex<HashMap<String, String>>>,
+    /// Set when `session_delete` retires a runtime; its reconnect loop exits.
+    closed: Arc<std::sync::atomic::AtomicBool>,
     /// Frames fan out to every connected `/api/event` feed.
     events: broadcast::Sender<Value>,
 }
@@ -1765,15 +1779,149 @@ impl Store {
             deliveries: Arc::new(Mutex::new(HashMap::new())),
             forms: Arc::new(Mutex::new(HashMap::new())),
             dirs: Arc::new(Mutex::new(HashMap::new())),
+            session: None,
+            runtimes: Arc::new(Mutex::new(HashMap::new())),
+            runtime_aliases: Arc::new(Mutex::new(HashMap::new())),
+            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             events,
             ante: Ante::new(),
         }
     }
 
+    fn canonical_session(&self, session: &str) -> String {
+        self.runtime_aliases
+            .lock()
+            .ok()
+            .and_then(|aliases| aliases.get(session).cloned())
+            .unwrap_or_else(|| session.to_string())
+    }
+
+    fn remember_runtime_alias(&self, client: &str, archive: &str) {
+        if client == archive {
+            return;
+        }
+        let canonical = {
+            let Ok(aliases) = self.runtime_aliases.lock() else {
+                return;
+            };
+            aliases
+                .get(client)
+                .or_else(|| aliases.get(archive))
+                .cloned()
+                .unwrap_or_else(|| client.to_string())
+        };
+        if let Ok(mut aliases) = self.runtime_aliases.lock() {
+            aliases.insert(client.to_string(), canonical.clone());
+            aliases.insert(archive.to_string(), canonical);
+        }
+    }
+
+    fn existing_runtime(&self, session: &str) -> Option<Store> {
+        let canonical = self.canonical_session(session);
+        self.runtimes
+            .lock()
+            .ok()
+            .and_then(|runtimes| runtimes.get(&canonical).cloned())
+    }
+
+    /// Return the runtime that owns `session`, starting one Ante connection and
+    /// event pump on first use. A runtime shares transcripts, queues and the SSE
+    /// bus with the service, but has its own `Ante` state so another session can
+    /// run concurrently instead of being queued behind the global `busy` flag.
+    fn runtime_for(&self, session: &str) -> Store {
+        let canonical = self.canonical_session(session);
+        if let Some(runtime) = self.existing_runtime(&canonical) {
+            return runtime;
+        }
+        let mut runtime = self.clone();
+        runtime.session = Some(canonical.clone());
+        // A runtime must not point at the parent's registry: that would keep the
+        // whole map alive through a cycle and make nested runtimes possible.
+        runtime.runtimes = Arc::new(Mutex::new(HashMap::new()));
+        runtime.closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        runtime.ante = Ante::new();
+        // These are session-indexed or process-wide records; a runtime should
+        // see the same archive/turn/model facts as the service.
+        runtime.ante.archives = self.ante.archives.clone();
+        runtime.ante.running = self.ante.running.clone();
+        runtime.ante.turns = self.ante.turns.clone();
+        runtime.ante.turning = self.ante.turning.clone();
+        runtime.ante.revert = self.ante.revert.clone();
+        runtime.ante.model = self.ante.model.clone();
+        runtime.ante.effort = self.ante.effort.clone();
+        runtime.ante.agent = self.ante.agent.clone();
+        runtime.ante.skills = self.ante.skills.clone();
+        runtime.ante.mcp = self.ante.mcp.clone();
+        let inserted = {
+            let Ok(mut runtimes) = self.runtimes.lock() else {
+                return runtime;
+            };
+            if let Some(existing) = runtimes.get(&canonical).cloned() {
+                Some(existing)
+            } else {
+                runtimes.insert(canonical.clone(), runtime.clone());
+                None
+            }
+        };
+        if let Some(existing) = inserted {
+            return existing;
+        }
+        if let Ok(mut aliases) = self.runtime_aliases.lock() {
+            aliases.entry(canonical.clone()).or_insert_with(|| canonical.clone());
+            aliases.entry(session.to_string()).or_insert_with(|| canonical.clone());
+        }
+        tokio::spawn(spawn_ante(runtime.clone()));
+        runtime
+    }
+
+    /// Read-only handlers use the live runtime when one exists, otherwise the
+    /// shared store (which still owns the archived-session view).
+    fn session_store(&self, session: &str) -> Store {
+        self.existing_runtime(session).unwrap_or_else(|| self.clone())
+    }
+
+    fn all_stores(&self) -> Vec<Store> {
+        let mut stores = vec![self.clone()];
+        if let Ok(runtimes) = self.runtimes.lock() {
+            stores.extend(runtimes.values().cloned());
+        }
+        stores
+    }
+
+    fn store_with_shell(&self, shell_id: &str) -> Option<Store> {
+        self.all_stores().into_iter().find(|store| {
+            store
+                .ante
+                .shells
+                .lock()
+                .ok()
+                .is_some_and(|shells| shells.contains_key(shell_id))
+        })
+    }
+
+    fn close_runtime(&self, session: &str) {
+        let canonical = self.canonical_session(session);
+        let runtime = self
+            .runtimes
+            .lock()
+            .ok()
+            .and_then(|mut runtimes| runtimes.remove(&canonical));
+        if let Some(runtime) = runtime {
+            runtime.closed.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(mut ops) = runtime.ante.ops.try_lock() {
+                *ops = None;
+            }
+        }
+        if let Ok(mut aliases) = self.runtime_aliases.lock() {
+            aliases.retain(|key, value| key != &canonical && value != &canonical);
+        }
+    }
+
     /// The queued prompt with this inbox id, removed from the queue.
     fn take_queued(&self, session: &str, inbox_id: &str) -> Option<Value> {
+        let key = self.canonical_session(session);
         let mut queues = self.pending.lock().ok()?;
-        let queue = queues.get_mut(session)?;
+        let queue = queues.get_mut(&key)?;
         let position = queue.iter().position(|item| item["id"] == inbox_id)?;
         let item = queue.remove(position);
         drop(queues);
@@ -1798,14 +1946,27 @@ impl Store {
     /// Ante's log can give it the id the client already has a row under. Unlike
     /// `sent`, this survives the hand-over: the row the client holds is read back
     /// long after the prompt stopped being queued.
-    fn remember_handed(&self, inbox_id: &str, staged: &str) {
+    fn remember_handed(&self, session: &str, inbox_id: &str, staged: &str) {
         if let Ok(mut handed) = self.handed.lock() {
-            handed.push((staged.to_string(), inbox_id.to_string()));
+            handed.push((staged.to_string(), inbox_id.to_string(), session.to_string()));
         }
     }
 
-    fn handed(&self) -> Vec<(String, String)> {
-        self.handed.lock().map(|handed| handed.clone()).unwrap_or_default()
+    /// Only the prompts handed over by this session. A transcript is read back
+    /// under the archive id, while the prompt was recorded under the client id;
+    /// the runtime alias map joins the two spellings.
+    fn handed_for(&self, session: &str) -> Vec<(String, String)> {
+        let canonical = self.canonical_session(session);
+        self.handed
+            .lock()
+            .map(|handed| {
+                handed
+                    .iter()
+                    .filter(|(_, _, owner)| owner == &canonical || owner == session)
+                    .map(|(staged, id, _)| (staged.clone(), id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
 
@@ -1816,30 +1977,32 @@ impl Store {
     }
 
     fn queued(&self, session: &str) -> Vec<Value> {
+        let key = self.canonical_session(session);
         self.pending
             .lock()
             .ok()
-            .and_then(|queues| queues.get(session).cloned())
+            .and_then(|queues| queues.get(&key).cloned())
             .unwrap_or_default()
     }
 
-    /// The accepted prompt with this client id, if this process has seen it.
-    fn delivery(&self, inbox_id: &str) -> Option<Value> {
+    fn delivery(&self, session: &str, inbox_id: &str) -> Option<Value> {
+        let key = format!("{}\0{inbox_id}", self.canonical_session(session));
         self.deliveries
             .lock()
             .ok()
-            .and_then(|deliveries| deliveries.get(inbox_id).cloned())
+            .and_then(|deliveries| deliveries.get(&key).cloned())
     }
 
-    fn remember_delivery(&self, inbox_id: &str, mut item: Value) {
+    fn remember_delivery(&self, session: &str, inbox_id: &str, mut item: Value) {
         // The receipt is for idempotency, not the attachment cache: inline
         // base64 can be tens of megabytes and would make the map grow without
         // bound. The client already holds its own copy of the files.
         if let Some(payload) = item.get_mut("payload").and_then(Value::as_object_mut) {
             payload.insert("files".to_string(), json!([]));
         }
+        let key = format!("{}\0{inbox_id}", self.canonical_session(session));
         if let Ok(mut deliveries) = self.deliveries.lock() {
-            deliveries.insert(inbox_id.to_string(), item);
+            deliveries.insert(key, item);
         }
     }
 
@@ -1847,14 +2010,15 @@ impl Store {
     /// what a concurrent retry sees; the full receipt replaces it once the
     /// message has been published. Without this, two requests could both pass a
     /// separate lookup and enqueue the same text twice.
-    fn claim_delivery(&self, inbox_id: &str, placeholder: Value) -> bool {
+    fn claim_delivery(&self, session: &str, inbox_id: &str, placeholder: Value) -> bool {
+        let key = format!("{}\0{inbox_id}", self.canonical_session(session));
         let Ok(mut deliveries) = self.deliveries.lock() else {
             return false;
         };
-        if deliveries.contains_key(inbox_id) {
+        if deliveries.contains_key(&key) {
             return false;
         }
-        deliveries.insert(inbox_id.to_string(), placeholder);
+        deliveries.insert(key, placeholder);
         true
     }
 
@@ -1868,8 +2032,9 @@ impl Store {
     /// Re-label a held prompt. Steering one does not deliver it — it moves it from
     /// the queue to Ante's inbox, and the pump clears it when Ante says it took it.
     fn set_delivery(&self, session: &str, inbox_id: &str, delivery: &str) {
+        let key = self.canonical_session(session);
         if let Ok(mut queues) = self.pending.lock()
-            && let Some(queue) = queues.get_mut(session)
+            && let Some(queue) = queues.get_mut(&key)
             && let Some(item) = queue.iter_mut().find(|item| item["id"] == inbox_id)
         {
             item["delivery"] = json!(delivery);
@@ -1882,10 +2047,11 @@ impl Store {
     /// connection that refused the session leaves it looking taken when the text
     /// went nowhere. Returns how many came back.
     fn requeue_undelivered(&self, session: &str) -> usize {
+        let key = self.canonical_session(session);
         let Ok(mut queues) = self.pending.lock() else {
             return 0;
         };
-        let Some(queue) = queues.get_mut(session) else {
+        let Some(queue) = queues.get_mut(&key) else {
             return 0;
         };
         let mut back = 0;
@@ -1904,8 +2070,9 @@ impl Store {
     /// model only reads it at the next step. The text is the staged one, since
     /// that is what has to reach Ante; `None` when nothing is queued.
     fn steer_head(&self, session: &str) -> Option<(String, String)> {
+        let key = self.canonical_session(session);
         let mut queues = self.pending.lock().ok()?;
-        let queue = queues.get_mut(session)?;
+        let queue = queues.get_mut(&key)?;
         let item = queue.iter_mut().find(|item| item["delivery"] == "queue")?;
         item["delivery"] = json!("steer");
         let id = item["id"].as_str()?.to_string();
@@ -1922,7 +2089,7 @@ impl Store {
         let id = {
             let queues = self.pending.lock().ok()?;
             queues
-                .get(session)?
+                .get(&self.canonical_session(session))?
                 .iter()
                 .find(|item| {
                     let id = item["id"].as_str().unwrap_or("");
@@ -1946,18 +2113,20 @@ impl Store {
     /// so the text never gets a chance to match. `delivered` goes out at the step
     /// boundary like any other acknowledgement.
     fn ack_handed(&self, session: &str, inbox_id: &str) {
+        let key = self.canonical_session(session);
         if let Ok(mut acked) = self.acked.lock() {
-            acked.entry(session.to_string()).or_default().push(inbox_id.to_string());
+            acked.entry(key).or_default().push(inbox_id.to_string());
         }
     }
 
     /// Prompts whose step boundary has arrived (or whose turn is over), cleared
     /// out so the caller can publish `delivered` for them.
     fn take_acked(&self, session: &str) -> Vec<String> {
+        let key = self.canonical_session(session);
         let Ok(mut acked) = self.acked.lock() else {
             return Vec::new();
         };
-        let mut ids = acked.remove(session).unwrap_or_default();
+        let mut ids = acked.remove(&key).unwrap_or_default();
         ids.sort();
         ids.dedup();
         for id in &ids {
@@ -1987,10 +2156,11 @@ impl Store {
     /// has no step left to fold into, and a marker that stays on for good would
     /// be worse than the rare prompt a turn genuinely dropped.
     fn take_steers(&self, session: &str) -> Vec<Value> {
+        let key = self.canonical_session(session);
         let Ok(mut queues) = self.pending.lock() else {
             return Vec::new();
         };
-        let Some(queue) = queues.get_mut(session) else {
+        let Some(queue) = queues.get_mut(&key) else {
             return Vec::new();
         };
         let mut steers = Vec::new();
@@ -2026,12 +2196,17 @@ impl Store {
 
     /// The questions still open in this session, for the client's form list.
     fn held_forms(&self, session: &str) -> Vec<Value> {
+        let canonical = self.canonical_session(session);
         self.forms
             .lock()
             .map(|forms| {
                 forms
                     .values()
-                    .filter(|form| form["sessionID"] == session)
+                    .filter(|form| {
+                        form["sessionID"]
+                            .as_str()
+                            .is_some_and(|owner| self.canonical_session(owner) == canonical)
+                    })
                     .cloned()
                     .collect()
             })
@@ -3164,7 +3339,7 @@ async fn connect_ante() -> Result<ante_sdk::Client, String> {
 /// cannot keep Ante alive, but it can say what happened and come back.
 async fn spawn_ante(store: Store) {
     let mut failures: u32 = 0;
-    loop {
+    while !store.closed.load(std::sync::atomic::Ordering::Relaxed) {
         let started = std::time::Instant::now();
         // 短句给界面和 `health`，细节给日志：一条断线说明塞进转录行里没人看。
         let (reason, detail) = match connect_ante().await {
@@ -3198,6 +3373,9 @@ async fn spawn_ante(store: Store) {
         let delay = reconnect_delay(failures);
         log_line(&format!("ante: {detail}；{delay}s 后重连（第 {failures} 次）"));
         herdr::report("blocked", Some(&detail), None);
+        if store.closed.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
         tokio::time::sleep(std::time::Duration::from_secs_f32(delay)).await;
     }
 }
@@ -3206,14 +3384,26 @@ async fn spawn_ante(store: Store) {
 /// 这一步顺带把「会话回来了」做了；没有排队的消息就什么都不做——不为恢复而
 /// 恢复，Ante 那份历史重放留给下一条真消息去挡（见 [`attach_session`]）。
 async fn flush_after_reconnect(store: &Store) {
-    let viewed = store.ante.active.lock().ok().and_then(|slot| slot.clone());
-    let mut sessions: Vec<String> = store
-        .pending
-        .lock()
-        .map(|queues| {
-            queues.iter().filter(|(_, queue)| !queue.is_empty()).map(|(id, _)| id.clone()).collect()
-        })
-        .unwrap_or_default();
+    let viewed = store
+        .session
+        .clone()
+        .or_else(|| store.ante.active.lock().ok().and_then(|slot| slot.clone()));
+    let mut sessions: Vec<String> = if let Some(only) = &store.session {
+        vec![only.clone()]
+    } else {
+        let mut queued: Vec<String> = store
+            .pending
+            .lock()
+            .map(|queues| {
+                queues.iter().filter(|(_, queue)| !queue.is_empty()).map(|(id, _)| id.clone()).collect()
+            })
+            .unwrap_or_default();
+        // Sessions with their own Ante connection are not the shared
+        // connection's to flush; otherwise a runtime's queue would be attached
+        // to the wrong Ante process on a reconnect.
+        queued.retain(|id| store.existing_runtime(id).is_none());
+        queued
+    };
     // 用户正看着的那条先来：它多半就是刚断掉的那条。
     sessions.sort_by_key(|id| Some(id) == viewed.as_ref());
     for session in sessions {
@@ -3744,6 +3934,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                     if archive != client {
                         log_line(&format!("ante: 会话 {client} 的存档是 {archive}"));
                         store.ante.remember_archive(&client, archive.clone());
+                        store.remember_runtime_alias(&client, &archive);
                     }
                     // What the session actually runs, effort included. A restored
                     // conversation never passed through the create route, so this
@@ -4547,46 +4738,46 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
 }
 
 /// What the TUI polls to learn about a pending permission prompt.
+fn pending_request_values(store: &Store, only: Option<&str>) -> Vec<Value> {
+    let mut requests = Vec::new();
+    let only = only.map(|id| store.canonical_session(id));
+    for runtime in store.all_stores() {
+        if let Some(only) = &only
+            && runtime.session.as_deref() != Some(only.as_str())
+        {
+            continue;
+        }
+        let session = runtime
+            .session
+            .clone()
+            .or_else(|| runtime.ante.active.lock().ok().and_then(|s| s.clone()))
+            .unwrap_or_default();
+        let Ok(guard) = runtime.ante.pending.lock() else {
+            continue;
+        };
+        for pending in guard.iter() {
+            let first = pending.tools.first();
+            requests.push(json!({
+                "id": pending.request_id,
+                "sessionID": session,
+                "action": first.map(|tool| tool.name.clone()).unwrap_or_default(),
+                "resources": first.map(|tool| vec![tool.args.to_string()]).unwrap_or_default(),
+            }));
+        }
+    }
+    requests
+}
+
 fn pending_requests(store: &Store) -> Json<Value> {
-    let requests: Vec<Value> = match store.ante.pending.lock() {
-        Ok(guard) => guard
-            .iter()
-            .map(|pending| {
-                let first = pending.tools.first();
-                json!({
-                    "id": pending.request_id,
-                    "sessionID": store.ante.active.lock().ok().and_then(|s| s.clone()).unwrap_or_default(),
-                    "action": first.map(|tool| tool.name.clone()).unwrap_or_default(),
-                    "resources": first.map(|tool| vec![tool.args.to_string()]).unwrap_or_default(),
-                })
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    envelope(json!(requests))
+    envelope(json!(pending_request_values(store, None)))
 }
 
 async fn permission_request(State(store): State<Store>) -> Json<Value> {
     pending_requests(&store)
 }
 
-async fn session_permissions(State(store): State<Store>) -> Json<Value> {
-    let requests: Vec<Value> = match store.ante.pending.lock() {
-        Ok(guard) => guard
-            .iter()
-            .map(|pending| {
-                let first = pending.tools.first();
-                json!({
-                    "id": pending.request_id,
-                    "sessionID": store.ante.active.lock().ok().and_then(|s| s.clone()).unwrap_or_default(),
-                    "action": first.map(|tool| tool.name.clone()).unwrap_or_default(),
-                    "resources": first.map(|tool| vec![tool.args.to_string()]).unwrap_or_default(),
-                })
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    Json(json!({ "data": requests }))
+async fn session_permissions(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
+    Json(json!({ "data": pending_request_values(&store, Some(&id)) }))
 }
 
 /// The TUI's answer. `once`/`always`/`reject` map onto Ante's review decisions.
@@ -4595,6 +4786,7 @@ async fn permission_reply(
     Path((session, request_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
+    let store = store.session_store(&session);
     let decision = match body.get("decision").and_then(|v| v.as_str()) {
         Some("once") => ReviewDecision::Accept,
         Some("always") => ReviewDecision::AcceptAlways,
@@ -4648,6 +4840,7 @@ async fn session_compact(
     Path(id): Path<String>,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, (axum::http::StatusCode, String)> {
+    let store = store.session_store(&id);
     // `Op::Compact` acts on the one live Ante session. Refuse a target that is
     // not live, and never move `active` under a running turn: both would file
     // the compaction/pause events under the wrong session.
@@ -4776,6 +4969,7 @@ async fn session_fork(
     Path(id): Path<String>,
     body: Option<Json<Value>>,
 ) -> Response {
+    let store = store.session_store(&id);
     if store.ante.busy() {
         return refused(
             StatusCode::CONFLICT,
@@ -4890,6 +5084,7 @@ async fn session_model(
     Path(session_id): Path<String>,
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
+    let store = store.session_store(&session_id);
     let model = body.get("model").cloned().unwrap_or_default();
     // A half-filled switch (or none at all) keeps Ante's own pair rather than
     // the compiled placeholder — see `attach_session` for why the placeholder
@@ -5019,11 +5214,15 @@ async fn session_model(
 /// `shift+tab` lands here; the agent picks Ante's permission mode.
 async fn session_agent(
     State(store): State<Store>,
-    Path(_id): Path<String>,
+    Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
+    let store = store.session_store(&id);
     let agent = body.get("agent").and_then(|v| v.as_str()).unwrap_or_else(|| reported_agent()).to_string();
     let mode = permission_mode_for(&agent);
+    if let Ok(mut slot) = store.ante.agent.lock() {
+        *slot = agent.clone();
+    }
     if store.ante.live_id().is_some()
         && let Some(ops) = store.ante.ops.lock().await.clone()
     {
@@ -5038,7 +5237,8 @@ async fn session_agent(
     axum::http::StatusCode::NO_CONTENT
 }
 
-async fn session_interrupt(State(store): State<Store>, Path(_id): Path<String>) -> Json<Value> {
+async fn session_interrupt(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
+    let store = store.session_store(&id);
     let mut interrupted = false;
     if let Some(ops) = store.ante.ops.lock().await.clone() {
         match ops.send(ante_sdk::protocol::op_msg(Op::Interrupt)).await {
@@ -5188,6 +5388,7 @@ async fn mcp_runtime_unsupported(Path(server): Path<String>) -> Response {
 /// allowed (Ante refuses one while a turn runs). The wait is bounded — a
 /// background job can keep the flag up far longer than a person will wait.
 async fn session_wait(State(store): State<Store>, Path(id): Path<String>) -> Response {
+    let store = store.session_store(&id);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
         // Keep the global turn check: interrupt and rewind still act on the one
@@ -5226,6 +5427,7 @@ async fn session_shell(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let store = store.runtime_for(&id);
     let Some(command) = body.get("command").and_then(Value::as_str).map(str::to_string) else {
         return refused(axum::http::StatusCode::BAD_REQUEST, "command is required".to_string());
     };
@@ -5302,6 +5504,7 @@ async fn session_shell(
 /// that holds all of it, with the cursor already at the end — which is also what
 /// tells the client it has caught up.
 async fn shell_output(State(store): State<Store>, Path(shell_id): Path<String>) -> Json<Value> {
+    let store = store.store_with_shell(&shell_id).unwrap_or(store);
     let payload = store
         .ante
         .shells
@@ -5316,6 +5519,7 @@ async fn shell_output(State(store): State<Store>, Path(shell_id): Path<String>) 
 
 /// `GET /api/shell/{id}` — what `/shell`'s output dialog reads before paging.
 async fn shell_get(State(store): State<Store>, Path(shell_id): Path<String>) -> Json<Value> {
+    let store = store.store_with_shell(&shell_id).unwrap_or(store);
     let payload = store
         .ante
         .shells
@@ -5348,6 +5552,7 @@ async fn session_revert_stage(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let store = store.session_store(&id);
     let Some(message_id) = body.get("messageID").and_then(Value::as_str) else {
         return refused(axum::http::StatusCode::BAD_REQUEST, "messageID is required".to_string());
     };
@@ -5384,6 +5589,7 @@ async fn session_revert_stage(
 /// The stage is the shim's own bookkeeping (Ante has not been told anything
 /// yet), so dropping it is all a redo needs.
 async fn session_revert_clear(State(store): State<Store>, Path(id): Path<String>) -> Response {
+    let store = store.session_store(&id);
     store.ante.clear_revert(&id);
     // Same reason as the stage: the dialog only stops hiding rows and drops its
     // "N messages will be reverted" strip when this event arrives.
@@ -5402,6 +5608,7 @@ async fn session_revert_clear(State(store): State<Store>, Path(id): Path<String>
 /// held until `Evt::SessionRewound` or `Evt::Error` comes back, and the
 /// client-side truncation rides on that event rather than on this reply.
 async fn session_revert_commit(State(store): State<Store>, Path(id): Path<String>) -> Response {
+    let store = store.session_store(&id);
     let Some((_, turn)) = store.ante.staged_revert(&id) else {
         // Nothing staged: the client commits unconditionally before submits.
         return axum::http::StatusCode::NO_CONTENT.into_response();
@@ -5750,22 +5957,23 @@ async fn usage_limits() -> Json<Value> {
 /// map's only entry.
 async fn active_session(State(store): State<Store>) -> Json<Value> {
     let mut data = serde_json::Map::new();
-    for id in store.ante.active_execution_ids() {
-        data.insert(
-            id.clone(),
-            json!({
-                "type": "root",
-                "status": store.ante.execution_json(&id)["phase"],
-            }),
-        );
-    }
-    // Older links can be busy before the first TurnStart has recorded a phase;
-    // keep them visible until that transition lands.
-    if data.is_empty()
-        && store.ante.busy()
-        && let Some(id) = store.ante.live_id()
-    {
-        data.insert(id, json!({ "type": "root" }));
+    for runtime in store.all_stores() {
+        let label = runtime.session.clone();
+        for id in runtime.ante.active_execution_ids() {
+            data.insert(
+                id.clone(),
+                json!({
+                    "type": "root",
+                    "status": runtime.ante.execution_json(&id)["phase"],
+                }),
+            );
+        }
+        if let Some(id) = label
+            && runtime.ante.busy()
+            && !data.contains_key(&id)
+        {
+            data.insert(id, json!({ "type": "root" }));
+        }
     }
     Json(json!({ "data": data }))
 }
@@ -6066,6 +6274,8 @@ fn warm_efforts(dirs: &[String]) {
 /// picker calls. The archive is Ante's, so removing the directory is what makes
 /// the delete real for every front end rather than only hiding the row here.
 async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> Response {
+    let shared = store.clone();
+    let store = store.session_store(&id);
     if !safe_id(&id) {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -6083,15 +6293,19 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
             .into_response();
     };
     let dir = ante_home().join("sessions").join(&archive);
+    let canonical = shared.canonical_session(&id);
     // Ante appends to the log while a turn runs; pulling the directory out from
     // under the live turn would leave it writing into a path that is gone.
-    if store.ante.busy() && store.ante.live_id().as_deref() == Some(id.as_str()) {
+    if store.ante.busy() && store.ante.live_id().as_deref() == Some(canonical.as_str()) {
         return (
             axum::http::StatusCode::BAD_REQUEST,
             Json(json!({ "message": "this session is running; interrupt it (Esc) before deleting" })),
         )
             .into_response();
     }
+    // Stop the worker before unlinking its log; otherwise the Ante child can
+    // write a final meta/dialog snapshot into a directory that is already gone.
+    shared.close_runtime(&id);
     if let Err(err) = std::fs::remove_dir_all(&dir) {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -6102,7 +6316,10 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
     if let Ok(mut sessions) = store.sessions.lock() {
         sessions.retain(|session| session["id"] != id.as_str() && session["id"] != archive.as_str());
     }
-    let _ = store.pending.lock().map(|mut queues| queues.remove(&id));
+    let _ = store
+        .pending
+        .lock()
+        .map(|mut queues| queues.remove(&store.canonical_session(&id)));
     if let Ok(mut archives) = store.ante.archives.lock() {
         archives.retain(|client, name| client != &id && name != &archive);
     }
@@ -6558,6 +6775,7 @@ fn ante_session_info(id: &str) -> Option<Value> {
 }
 
 async fn session_get(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
+    let store = store.session_store(&id);
     let mut info = store
         .session(&id)
         .or_else(|| ante_session_info(&id))
@@ -7071,12 +7289,13 @@ async fn session_messages(
     Path(id): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
+    let store = store.session_store(&id);
     // Ante's log is the transcript, live session or not: it holds every step and
     // every part of the conversation, where the shim's own store only ever held
     // the prompts it submitted. A session the client named itself lives under the
     // archive Ante opened for it, so that is what gets read back.
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
-    let mut data = replay_session(&archive, &store.handed());
+    let mut data = replay_session(&archive, &store.handed_for(&archive));
     let cursor_arg = params.get("cursor").map(String::as_str);
     let limit = params.get("limit").and_then(|value| value.parse::<usize>().ok());
     // The ordering has to be recovered from the cursor, not from `order`, because
@@ -7110,8 +7329,9 @@ async fn session_message(
     State(store): State<Store>,
     Path((id, message_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, StatusCode> {
+    let store = store.session_store(&id);
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
-    let messages = replay_session(&archive, &store.handed());
+    let messages = replay_session(&archive, &store.handed_for(&archive));
     if let Some(message) = messages
         .into_iter()
         .find(|message| message["id"] == message_id.as_str())
@@ -7121,7 +7341,7 @@ async fn session_message(
     // The POST can be accepted before Ante writes the `UserInput` line. Answer
     // the idempotent client's reconciliation read with the accepted row instead
     // of a 404, which it would treat as "the server never got it" and retry.
-    if let Some(item) = store.delivery(&message_id)
+    if let Some(item) = store.delivery(&id, &message_id)
         && item["sessionID"] == id.as_str()
     {
         let payload = &item["payload"];
@@ -7244,6 +7464,7 @@ async fn session_update(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let store = store.session_store(&id);
     if !safe_id(&id) {
         return bad_request(format!("unknown session id: {id}"));
     }
@@ -7301,6 +7522,7 @@ async fn session_move(Path(_id): Path<String>, Json(_body): Json<Value>) -> Resp
 /// belongs to. Upstream's `sanitize` flag strips absolute paths; this payload is
 /// Ante's own log and is not rewritten, so both spellings answer alike.
 async fn session_export(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
+    let store = store.session_store(&id);
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
     let info = store
         .session(&id)
@@ -7315,7 +7537,7 @@ async fn session_export(State(store): State<Store>, Path(id): Path<String>) -> J
                 &directory,
             )
         });
-    let messages = replay_session(&archive, &store.handed());
+    let messages = replay_session(&archive, &store.handed_for(&archive));
     Json(json!({ "data": { "info": info, "messages": messages } }))
 }
 
@@ -7532,6 +7754,12 @@ async fn flush_queue(store: &Store, session: &str) -> bool {
 /// This is what makes a prompt submitted while A was running start B after A
 /// closes, instead of leaving B queued forever.
 async fn flush_after_turn(store: &Store, finished: &str) {
+    if store.session.is_some() {
+        // Each session now has its own connection; another session's queue is
+        // not this runtime's to start.
+        let _ = flush_queue(store, finished).await;
+        return;
+    }
     if flush_queue(store, finished).await {
         return;
     }
@@ -7540,6 +7768,7 @@ async fn flush_after_turn(store: &Store, finished: &str) {
             .iter()
             .filter(|(session, queue)| {
                 session.as_str() != finished
+                    && store.existing_runtime(session).is_none()
                     && queue.iter().any(|item| item["delivery"] == "queue")
             })
             .map(|(session, _)| session.clone())
@@ -7562,6 +7791,7 @@ async fn session_inbox_update(
     Path((id, inbox_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
+    let store = store.session_store(&id);
     let delivery = body.get("delivery").and_then(|v| v.as_str()).unwrap_or("queue").to_string();
     let Some(item) = store.queued(&id).into_iter().find(|item| item["id"] == inbox_id.as_str()) else {
         // Already handed over: the real server answers 409 for that.
@@ -7657,6 +7887,12 @@ async fn session_forms(State(store): State<Store>, Path(id): Path<String>) -> Js
     Json(json!({ "data": store.held_forms(&id) }))
 }
 
+fn form_matches_session(store: &Store, form: &Value, session: &str) -> bool {
+    form["sessionID"]
+        .as_str()
+        .is_some_and(|owner| store.canonical_session(owner) == store.canonical_session(session))
+}
+
 /// `GET /api/session/{id}/form/{form_id}` — the form's current state.
 ///
 /// The mobile client reads this only after a reply whose response may have been
@@ -7667,7 +7903,7 @@ async fn session_form_get(
     Path((id, form_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, StatusCode> {
     let form = store.form(&form_id).ok_or(StatusCode::NOT_FOUND)?;
-    if form["sessionID"] != id.as_str() {
+    if !form_matches_session(&store, &form, &id) {
         return Err(StatusCode::NOT_FOUND);
     }
     Ok(Json(json!({ "data": { "state": { "status": "pending" } } })))
@@ -7680,6 +7916,12 @@ async fn session_form_cancel(
     State(store): State<Store>,
     Path((id, form_id)): Path<(String, String)>,
 ) -> axum::http::StatusCode {
+    if store
+        .form(&form_id)
+        .is_none_or(|form| !form_matches_session(&store, &form, &id))
+    {
+        return axum::http::StatusCode::NOT_FOUND;
+    }
     if store.take_form(&form_id).is_none() {
         return axum::http::StatusCode::NOT_FOUND;
     }
@@ -7698,6 +7940,12 @@ async fn session_form_reply(
     Path((id, form_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
+    if store
+        .form(&form_id)
+        .is_none_or(|form| !form_matches_session(&store, &form, &id))
+    {
+        return axum::http::StatusCode::NOT_FOUND;
+    }
     let Some(form) = store.take_form(&form_id) else {
         return axum::http::StatusCode::NOT_FOUND;
     };
@@ -7741,6 +7989,9 @@ async fn session_prompt(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Json<Value> {
+    // One Ante connection per session: a prompt for B gets B's own runtime and
+    // event pump, so it does not queue behind A's global busy flag.
+    let store = store.runtime_for(&id);
     let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
     // `steer` is what the client sends by default: typed while a turn is running
     // it goes *into* that turn (Ante's own `Ctrl+S`), otherwise it starts one.
@@ -7768,8 +8019,8 @@ async fn session_prompt(
         "payload": { "text": text, "files": [], "agents": [], "skills": [] },
         "delivery": delivery,
     });
-    if !store.claim_delivery(&user_id, claim.clone()) {
-        let previous = store.delivery(&user_id).unwrap_or(claim);
+    if !store.claim_delivery(&id, &user_id, claim.clone()) {
+        let previous = store.delivery(&id, &user_id).unwrap_or(claim);
         log_line(&format!("ante: 重复的 prompt {user_id}，返回已受理状态"));
         return Json(json!({ "data": previous }));
     }
@@ -7844,11 +8095,14 @@ async fn session_prompt(
     // Ante to fold it into the running step. Both are what the client draws a
     // pending prompt from, so neither may claim delivery here.
     if let Ok(mut queues) = store.pending.lock() {
-        queues.entry(id.clone()).or_default().push(item.clone());
+        queues
+            .entry(store.canonical_session(&id))
+            .or_default()
+            .push(item.clone());
     }
     store.remember_sent(&user_id, &staged);
-    store.remember_handed(&user_id, &staged);
-    store.remember_delivery(&user_id, item.clone());
+    store.remember_handed(&id, &user_id, &staged);
+    store.remember_delivery(&id, &user_id, item.clone());
     if delivery == "queue" {
         // Held, not handed over: it leaves the queue at the turn boundary — or
         // because the user steered/deleted it.
@@ -9383,7 +9637,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_turn_starts_another_sessions_queued_prompt() {
+    fn a_runtime_flushes_its_own_queued_prompt_without_touching_shared_a() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -9393,8 +9647,20 @@ mod tests {
             *store.ante.active.lock().unwrap() = Some("ses_a".to_string());
             *store.ante.live.lock().unwrap() = Some("ses_a".to_string());
             store.ante.set_busy(true);
-            let (op_tx, mut op_rx) = tokio::sync::mpsc::channel(8);
-            *store.ante.ops.lock().await = Some(OpSender::new(op_tx));
+            let (main_tx, mut main_rx) = tokio::sync::mpsc::channel(8);
+            *store.ante.ops.lock().await = Some(OpSender::new(main_tx));
+
+            let mut rt = store.clone();
+            rt.session = Some("ses_b".to_string());
+            rt.runtimes = Arc::new(Mutex::new(HashMap::new()));
+            rt.closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            rt.ante = Ante::new();
+            *rt.ante.active.lock().unwrap() = None;
+            *rt.ante.live.lock().unwrap() = None;
+            rt.ante.set_busy(true);
+            let (rt_tx, mut rt_rx) = tokio::sync::mpsc::channel(8);
+            *rt.ante.ops.lock().await = Some(OpSender::new(rt_tx));
+            store.runtimes.lock().unwrap().insert("ses_b".to_string(), rt.clone());
 
             let prompt = json!({
                 "text": "B 的消息",
@@ -9408,19 +9674,21 @@ mod tests {
             )
             .await;
             assert_eq!(store.queued("ses_b")[0]["delivery"], json!("queue"));
+            assert!(main_rx.try_recv().is_err(), "shared A must not receive B's prompt");
 
-            // A closes; the turn-end sweep has to pick B up and switch to it.
-            store.ante.set_busy(false);
-            flush_after_turn(&store, "ses_a").await;
+            // B's own turn boundary flushes B; shared A's boundary never does.
+            let runtime_b = store.existing_runtime("ses_b").expect("runtime B");
+            runtime_b.ante.set_busy(false);
+            flush_after_turn(&runtime_b, "ses_b").await;
 
-            assert_eq!(store.ante.active.lock().unwrap().as_deref(), Some("ses_b"));
-            assert_eq!(store.ante.live_id().as_deref(), Some("ses_b"));
+            assert_eq!(runtime_b.ante.live_id().as_deref(), Some("ses_b"));
             assert_eq!(store.queued("ses_b")[0]["delivery"], json!("steer"));
             let mut sent = 0;
-            while op_rx.try_recv().is_ok() {
+            while rt_rx.try_recv().is_ok() {
                 sent += 1;
             }
             assert!(sent >= 3, "StartSession + UpdateSession + UserInput, got {sent}");
+            assert!(main_rx.try_recv().is_err(), "shared A must remain untouched");
         });
     }
 
@@ -9553,6 +9821,39 @@ mod tests {
     }
 
     #[test]
+    fn client_and_archive_ids_resolve_to_one_runtime() {
+        let store = Store::new();
+        let mut runtime = store.clone();
+        runtime.session = Some("ses_client".to_string());
+        runtime.runtimes = Arc::new(Mutex::new(HashMap::new()));
+        runtime.ante = Ante::new();
+        store
+            .runtimes
+            .lock()
+            .unwrap()
+            .insert("ses_client".to_string(), runtime);
+        store.remember_runtime_alias("ses_client", "ses_archive");
+
+        let by_client = store.existing_runtime("ses_client").expect("client runtime");
+        let by_archive = store.existing_runtime("ses_archive").expect("archive alias");
+        assert_eq!(by_client.session, by_archive.session);
+        assert_eq!(by_archive.session.as_deref(), Some("ses_client"));
+
+        store.close_runtime("ses_archive");
+        assert!(store.runtimes.lock().unwrap().is_empty());
+        assert!(store.existing_runtime("ses_client").is_none());
+    }
+
+    #[test]
+    fn handed_prompts_are_scoped_to_their_session() {
+        let store = Store::new();
+        store.remember_handed("ses_a", "msg_a", "same text");
+        store.remember_handed("ses_b", "msg_b", "same text");
+        assert_eq!(store.handed_for("ses_a"), vec![("same text".to_string(), "msg_a".to_string())]);
+        assert_eq!(store.handed_for("ses_b"), vec![("same text".to_string(), "msg_b".to_string())]);
+    }
+
+    #[test]
     fn session_wait_holds_for_the_global_turn_even_for_another_session() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -9585,10 +9886,20 @@ mod tests {
             .expect("runtime");
         runtime.block_on(async {
             let store = Store::new();
-            *store.ante.active.lock().unwrap() = Some("ses_idem".to_string());
-            *store.ante.live.lock().unwrap() = Some("ses_idem".to_string());
+            let mut rt = store.clone();
+            rt.session = Some("ses_idem".to_string());
+            rt.runtimes = Arc::new(Mutex::new(HashMap::new()));
+            rt.closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            rt.ante = Ante::new();
+            *rt.ante.active.lock().unwrap() = Some("ses_idem".to_string());
+            *rt.ante.live.lock().unwrap() = Some("ses_idem".to_string());
             let (op_tx, mut op_rx) = tokio::sync::mpsc::channel(8);
-            *store.ante.ops.lock().await = Some(OpSender::new(op_tx));
+            *rt.ante.ops.lock().await = Some(OpSender::new(op_tx));
+            store
+                .runtimes
+                .lock()
+                .unwrap()
+                .insert("ses_idem".to_string(), rt);
 
             let prompt = json!({
                 "text": "only once",
