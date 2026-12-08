@@ -31,7 +31,7 @@
 - [x] **删除会话（`Ctrl+D`，按两下确认）** —— `DELETE /api/session/{id}` → 删掉 `~/.ante/sessions/<id>/`（**Ante 自己的存档，删了所有前端都看不到**，返回 204）；id 必须是单一路径段（否则 400），没有存档回 404，正在跑的那条拒删（400，先 Esc 中断）。**要删的是 Ante 的存档名，而客户端新会话用的是它自己编的 id**（`StartSession` 不接收 id，Ante 自己铸 `ses_01M3…`）——靠 `Evt::SessionStart` 里带的 `session_id` 建立对应（`Ante.archives`），否则按客户端 id 删会 404。**顺带修掉两个「会话凭空消失」**：① 列表原先只读 `meta.json`，而 Ante **只在 `TurnEnd` 写它**——回合没跑完（卡在提问 / 被杀）的会话只剩 `events.jsonl`，于是从列表里消失；现在缺 `meta.json` 就从日志取首条 `UserInput` 当标题、首个事件时间当创建时间（模型回落到当前配置）。② 续写判据同样从「有 `meta.json`」改成「有目录」，再进而是在 resume 前把缺的存档补出来（见「存档修复」），这种会话被打开时不会**另开一条新会话**、历史也不会少一半。**已知边界**：删完若还有**孤儿 Ante 进程**（`fuser -k` 只杀垫片，`ante serve --stdio` 子进程还活着），它退出时会把 `meta.json`/`dialog.json` 写回目录（实测复现，`events.jsonl` 不会回来）——真要清干净就确认目录不在了。**验证法（不必进 TUI）**：`antex serve PORT` → （a）`curl -X DELETE localhost:PORT/api/session/<编的 id>` → 404；（b）`POST /api/session` 建会话 + prompt 一次 → 用**客户端那个 id** 删 → 204 且 Ante 目录消失、垫片日志出现 `session: 删除会话 <id>（存档 …）`；（c）挑一条没有 `meta.json` 的存档（`ls ~/.ante/sessions/*/meta.json` 比对）→ 列表能看到它，prompt 一次垫片日志出现 `切到旧会话 …（ResumeSession）` 且新事件落进**同一个**目录
 - [x] **插嘴 / 排队（`Ctrl+S`）** —— opencode 的提交带 `delivery`：`steer`（回车，默认）走 Ante 的 **`Op::Steer`**，插进正在跑的那一轮；`queue`（`<leader>return`）**由垫片自己持有**（`Store::pending`），到回合边界（`TurnEnd`）才作为 `Op::UserInput` 交给 Ante——Ante 撤不回已提交的输入，放在垫片手里「插嘴 / 删除」才都算数。补齐 inbox 三件套：`GET …/inbox`（列出持有的条目，字段含 `delivery`/`payload.text`）、`PATCH …/inbox/{id}`（`{"delivery":"steer"}` 插嘴、`"queue"` 保持；该条已交给 Ante 时回 **409**）、`DELETE …/inbox/{id}`（丢弃；同样对已交给 Ante 的回 409）。**客户端侧补了上游没有的键位**：`ctrl+s`（见 [client-patches.md](client-patches.md) 的三处补丁）
 - [x] **「未送达」标记（插嘴 / 排队的消息，模型读到没有）** —— 递出去 ≠ 模型看见了：`Op::Steer` / `Op::UserInput` 只是**递给** Ante，`Evt::UserInput` 也只是 Ante **收下**（实测工具还在跑时就发），真正进上下文是**下一个 step 开始**那一下。所以 `session.inbox.delivered` 不再在提交时发：收 `Evt::UserInput` 只把该条记进 `Store::acked`，等 `session.step.started` 才发 `delivered`（`take_acked`）；`TurnEnd` 把仍没送到的（`take_steers`）按已送达收尾——否则角标会一直挂着。`flush_queue` 与 `PATCH …/inbox/{id}` 也只把持有时那条改成 `steer`（**不**算送达），「已交给 Ante 的改不回去」由此自洽。客户端在消息下方画一枚**斜体 `Pending...`** 角标，队列 dock 从 `N queued` 改成 `N Pending... · 内容`（`routes/session/index.tsx`）。**验证法（不必进 TUI）**：`antex serve PORT` → `POST …/prompt`（`delivery: steer`）后立刻 `GET …/inbox` 应看到那条挂着；`ANTE_SHIM_TRACE` 里 `Evt::UserInput` 之后**不能**紧跟 `PUB session.inbox.delivered`，要等该轮的下一个 step。**TUI 验证法**：`script/tui_drive.py --send '8:请调用一次 Bash 跑 sleep 30，然后再汇报。\r' --send '22:插一句：结束后末尾加一行 END。\r'`，插嘴那条的角标应一直挂到 `sleep` 跑完、下一步开始
-- [x] **多标签（session tabs）临时关掉** —— opencode v2 的 session tabs 要服务端**同时**驱动多条会话：切标签就是切会话，而垫片只有一条 Ante 连接（`Ante.live`），多标签一「同步」（客户端会替每个标签预取 message / pending / permission）就互相抢会话，界面整个乱掉。真做得让垫片并发驱动多会话，代价不合算，**先临时关掉**（摘掉入口而已，真开发多标签挂在「状态」的待定里）：`~/.config/opencode/cli.json` 里 `tabs.mode = "off"`（herdr 里本来就是 auto→关，现在哪都一样，切会话走 `/sessions` 或 quick slot）
+- [x] **多标签（session tabs）临时关掉** —— 垫片现在按会话建独立 Ante runtime，多会话可以并发；但 opencode 的 tabs 仍被强制关闭：每个标签会预取所有会话的 message / pending / permission，客户端状态同步还没按多 runtime 验证。入口留在 `~/.config/opencode/cli.json` 的 `tabs.mode = "off"`；要开先理清客户端预取行为
 - [x] **Ante 做不了的入口从界面里摘掉** —— 见 [client-patches.md](client-patches.md)
 - [x] **思考块按时收尾** —— 真 server 的推理是「一次性 `reasoning.ended` + 全文」，Ante 是流式 delta、而聚合的 `Thinking` 要等整步结束才到（实测比正文晚 1 秒以上，期间那行 `Thought` 一直转圈）。垫片自己缓存 delta，遇到首个正文 delta / 工具调用 / 回合结束就把 `reasoning.ended`（带缓存全文）补在正文前面，顺序回到标准的 `reasoning.ended` → `text.started`
 - [x] **首 token 那几秒不空屏** —— 实测「提交 → 模型吐第一个字」有 **2.3 秒**（思考型模型预填期间不产出任何内容），那段的转录区**一片空白**，只有页脚在动；垫片造不出不存在的 part（硬塞会留下假 `Thought` 行）。改成客户端补一行占位（`routes/session/index.tsx`：会话在跑、且没有任何未完成的助手消息时画 `⠦ Thinking`），实测空窗 **2341ms → 169ms**，真推理行一到即接管（见 [client-patches.md](client-patches.md) 的第四处补丁）
@@ -53,7 +53,9 @@
   - **只显示最后一次**：Ante 的 `TodoWrite` 是全量覆盖语义，与客户端「取最新一条」的假设一致，不会丢状态。
   - **验证法**：`tui_drive.py --cmd "~/.local/bin/antex PORT" --send '6:用 TodoWrite 建一个三步计划，只完成第一步\r'`，侧栏应出 `▼ Todo` 带 `[•]` 进行中 / `[ ]` 待办；`cargo test tools_the_client_draws_get_its_name` 钉住改名。
 
-- [x] **`/compact` 压缩** —— `POST …/compact` → Ante 的 **`Op::Compact`**（真压缩，不是假动作）。**Ante 不用 `CompactStart/CompactEnd` 报进度**（那只在真做了缩减时才发），日常走 **`InfoBlockStart`/`InfoBlockAppend`（id 以 `compact` 开头）** → 映射成 `compaction.started/delta/ended`；另补 **inbox 握手**（`enqueued`+`delivered`），否则客户端把队列项一直挂在底部不落正文。实测：Ante 回「Context is already within budget; nothing to compact.」，UI 出 `Compaction` 块
+- [x] **`/compact` 与自动压缩** —— `POST …/compact` → Ante 的 **`Op::Compact`**（真压缩，不是假动作）。Ante 0.4 用 **`Evt::CompactStart` / `CompactEnd{summary}`** 报进度：`Some` 写 `compaction.ended`，`None` 写 `compaction.failed`；没有内容可压时 Ante 发一条 `Info`（headline 含 `nothing to compact`），同样开/闭一行。**`reason` 按本进程是否收到过客户端 `/compact` 请求区分 `manual` / `auto`**；自动压缩完全由 Ante 后端按模型 catalog 的 `compact_at`（默认 `context_limit` 的 90%）触发，垫片不自己发起。另补 **inbox 握手**（`enqueued`+`delivered`），否则客户端把队列项一直挂在底部不落正文。
+- [x] **多会话 runtime 与资源上限** —— 每条活跃会话一个 `ante serve --stdio`；`ANTEX_MAX_RUNTIMES` 默认 8，达到上限先回收最久空闲的 runtime，全忙时 prompt 回 429；空闲回收 `ANTEX_RUNTIME_IDLE_SECS` 默认 1800 秒。`/api/health` 把 shared 连接与每个 runtime 的 link 聚合成 `degraded` / `ante.runtimes`。
+- [x] **SSE 游标与消息 ledger** —— `/api/event` 每帧带单调递增的 SSE id，环形缓冲 1024 帧；带 `Last-Event-ID` 重连按游标补发，跨进程的旧游标按新连接重放。已接受 prompt 的幂等收据持久化在 `~/.local/state/antex/message-ledger.json`（24 小时、4096 条上限），重启后同 message id 返回原回执。
 - [x] **客户端实际调用的接口全覆盖** —— 对照一次完整使用过程收集到的 **32 条请求**，补齐了原先漏掉的 9 个：`/api/form`、`/api/shell`（GET+POST）、`/api/reference`、`/api/integration`、`/api/project`（**裸数组**，同 `/api/config`）、`/api/mcp/resource`（`{resources,templates}`）、`/api/vcs/base`（`data: null`）、`/api/vcs/diff`、`/api/experimental/session/{id}/terminal`（`{data}`）。Ante 没有这些数据，**但形状严格照 schema**——原先落到通用 fallback，它多带一个 `info` 字段，恰好违反这些路由的 `additionalProperties:false`，客户端会把整个响应校验掉、面板**静默为空**
 - [x] **Herdr 上报** —— 跑在 herdr pane 里时由**垫片自己**把 pane 状态（`idle`/`working`/`blocked`）与 Ante 会话 id 写成 **OSC 7501**（herdr-core 唯一的通道；老 `herdr pane report-agent` 在 herdr-app 的 `wZ:p1` pane id 下全部静默失败），压过 herdr 内置的「把客户端认成 opencode」的检测。见 [pitfalls.md](pitfalls.md) 的「Herdr 集成」
 - [x] **贴图（图片附件）** —— 客户端把粘贴的图作为 `data:` URL 放进 prompt body 的 `files`，而 **Ante 协议里没有图像字段**（`Op::UserInput(String)`，只有文本）。垫片走 Ante 自己认的那条路：**把图落盘到 Ante 的 paste 缓存（`$TMPDIR/ante-paste-cache/`）并在文本末尾追加 `@路径`**——Ante 的 TUI 和它的 ACP 前端都是这么送图的。细节与坑：
@@ -130,7 +132,7 @@
 
 **不在这张表里了**：遗弃项不用验（Ante 没有这个概念），待定项不用验（没做就是没做）。判断某个入口该不该留在界面上，看 [README](../README.md) 的「状态」清单，再用 [client-patches.md](client-patches.md) 的验收法复核一次即可。
 
-**待定现在只剩三条，都在 README 的「待定与遗弃」里**：真多标签（要先证 Ante 能并发驱动多会话）、`/fork`（op 齐了、界面还没接）、会话内 `/cd` 的退化方案（`/cd` 本身已经会明确报错）。
+**待定现在只剩三条，都在 README 的「待定与遗弃」里**：真多标签（垫片已按会话建独立 runtime，剩下客户端 tabs 的预取与状态同步）、`/fork`（op 齐了、界面还没接）、会话内 `/cd` 的退化方案（`/cd` 本身已经会明确报错）。
 
 **待办（Todo）2026-11-02 从「没做」转正**，见上面实现清单那条——它原先被误判成只差改名，实际还要在 `StartSession` 里要工具。
 
@@ -208,8 +210,7 @@ loopback 客户端，向当前进程要一张新码，打印链接和二维码�
 **边界。** unit 只装 Linux 的 systemd user 版本，macOS 没有 systemd，仍用
 `antex serve` 或 launchd；从源码安装时把 `packaging/antex.service` 复制到
 `~/.config/systemd/user/antex.service`。antex 为每个会话建独立 Ante 连接，
-TUI 和手机可以停在不同会话上并发跑；一条对话只报一个公开 id（`client_id.txt`
-记录客户端 id，没有时用存档 id），两端从列表打开同一行即可。
+TUI 和手机可以停在不同会话上并发跑；一条对话只报一个公开 id（`client_ids.json` 记录客户端 id → 存档 id，`client_id.txt` 是存档目录里的副本；没有映射时用存档 id），两端从列表打开同一行即可。
 
 ## 下一步
 
@@ -393,4 +394,4 @@ TUI 和手机可以停在不同会话上并发跑；一条对话只报一个公�
 
 要接着做，就挑 [README](../README.md)「状态」清单里 **空框** 的那几条（会话内 `/cd` 的退化方案、真多标签）；**带删除线** 的一条都别再提议——Ante 底层没有那些概念。
 
-**两套 id 的边界**：TUI 新建会话时 id 由客户端本地发号（`packages/tui/src/component/prompt/index.tsx` 的乐观创建），Ante 在 `SessionStart` 里另给存档 id。垫片把客户端 id 写进存档目录的 `client_id.txt`，会话列表以它为公开 id；服务重启后 `hydrate_aliases` 按 sidecar 恢复映射，同一 id 继续可用。没有 sidecar 的旧会话用存档 id 作为公开 id，两端从列表打开同一行即可。
+**两套 id 的边界**：TUI 新建会话时 id 由客户端本地发号（`packages/tui/src/component/prompt/index.tsx` 的乐观创建），Ante 在 `SessionStart` 里另给存档 id。垫片在 `SessionStart` 把客户端 id → 存档 id 写进 `~/.ante/sessions/client_ids.json`（0600，纯 JSON，可手工修复），并在存档目录出现后回填 `client_id.txt`；`hydrate_aliases` 启动时加载索引，`public_id_for` / `archive_for_id` 双向解析。没有映射的旧会话用存档 id 作为公开 id，两端从列表打开同一行即可。

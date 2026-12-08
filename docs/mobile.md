@@ -60,7 +60,8 @@ firewall-cmd --zone=public --query-port=42100/tcp
 - 列出/恢复会话、选择新会话目录。
 - `fork` 当前会话（或本进程发送过的边界）。
 - 断线重连；token 持久化。
-- 系统通知：回合完成、工具审批、AskUser 问题（需在 App 里打开通知）。
+- 自动压缩：Ante 后端按 `compact_at`（默认 90% 上下文）触发；手机和 TUI 看到同一个 Compaction 块。手机也可以用 compact 按钮手动触发 `/compact`。
+- 系统通知：回合完成、工具审批、AskUser 问题；审批通知可直接 Allow / Deny，服务端能给出保存范围时还有 Always（需在 App 里打开通知）。
 
 ## 会话 id 与手动修复
 
@@ -75,7 +76,7 @@ firewall-cmd --zone=public --query-port=42100/tcp
 {"ses_client_example": "ses_01M9EXAMPLEARCHIVE"}
 ```
 
-保存后重启 antex 服务（不重启也会在下一次列表/启动时读取）。删除会话时索引项会
+保存后下一次列表/查询就会读取；如果服务还在旧版本，重启一次让新代码生效。删除会话时索引项会
 自动移除。
 
 ## 推送通知
@@ -94,14 +95,14 @@ P-256 公钥。服务端按 `ECDH(P-256) → HKDF-SHA256 → AES-256-GCM` 封装
 
 - 设备默认级别、单设备单会话级别、全局会话级别，优先级从具体到宽泛。
 - `attention` 只收审批和问题；`none` 静音；`paused` 可单独暂停一台设备或全部。
+- 审批通知在能给出保存范围时带 Allow / Always / Deny 动作，否则只带 Allow / Deny；回合完成和 AskUser 通知只打开对应会话。
 - 设备、铃铛和暂停状态存在 `~/.local/state/antex/push.json`（0600）。设
   `ANTEX_PUSH_STATE=off` 可完全关闭推送注册与投递。
 
 通知内容只包含会话标题、结果/审批摘要和少量结构化字段；过大的字段会被截断并标记
 `truncated`。
 
-自动化测试覆盖注册、加密回环和路由；实际 relay 投递发生在手机上，取决于 App 的
-通知权限和官方 relay，需要在真机上验证。
+自动化测试覆盖注册、加密回环和路由；实际 relay 投递已在 Pixel 9 Pro XL 真机验证（通知权限与官方 relay 均可用）。审批通知里的 Allow / Always / Deny 会直接回传到本服务。
 
 ## 资源与并发
 
@@ -117,7 +118,8 @@ P-256 公钥。服务端按 `ECDH(P-256) → HKDF-SHA256 → AES-256-GCM` 封装
   会话时消息、流式输出、审批和提问实时同步。
 - 会话列表对一条对话只报一个公开 id：知道客户端 id 就用它，否则用 Ante 存档 id。
   两端都从列表打开同一行，就不会出现“同一会话两个名字、互相看不到直播事件”。
-  这个公开 id 写在会话目录的 `client_id.txt` 里，服务重启后仍按它恢复。
+  这个公开 id 由 `~/.ante/sessions/client_ids.json` 持久化，存档目录的 `client_id.txt`
+  是副本；服务重启后仍按它恢复。
 - 不要同时开两个 antex 进程（例如 TUI 的 41999 和手机服务的 42100）跑同一条
   会话：它们各有自己的 Ante 连接和 SSE，手机能靠 REST 补读磁盘，TUI 不会实时
   看到手机回复。让 TUI 连 `42100` 即可。

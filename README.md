@@ -87,6 +87,9 @@ Per-feature implementation notes and verification steps live in [`docs/implement
 | --- | --- |
 | **Real data stream** | Startup, prompt delivery, streaming text, reasoning, tool calls, approvals and failures all come from live Ante events |
 | **Sessions** | List, resume, continue after resume, delete (`Ctrl+D` twice — deletes Ante's own archive directory). Opening a session **rebuilds the full transcript from its `events.jsonl`** |
+| **Session ids** | One public id per conversation: the client id → Ante archive id pair is indexed in `~/.ante/sessions/client_ids.json` (0600) and copied to `client_id.txt` beside the archive. The list, `GET /api/session/{id}` and push use it; the JSON is hand-editable |
+| **Auto-compaction** | Ante compacts at `compact_at` (default 90% of `context_limit`); the shim mirrors `CompactStart` / `CompactEnd` to both clients and labels the row `manual` only for a client `/compact`. The shim never starts compaction on its own |
+| **Concurrent sessions** | Each live session owns an `ante serve --stdio`; the default cap is 8 (`ANTEX_MAX_RUNTIMES`), idle runtimes are reclaimed after 30 minutes (`ANTEX_RUNTIME_IDLE_SECS`), and a prompt returns 429 when every runtime is busy |
 | **Steering & queueing** (`Ctrl+S`) | Insert a queued message into the running turn, marked with an italic `Pending...`. Delivery is judged at Ante's real boundary — *accepted* is not *read*; the next step starting is |
 | **Throughput** (`· N tok/s`) | Per-step average. The client computes `Σ(output+reasoning) ÷ Σ(streamed−created)`, and Ante never records "when the first token arrived", so both timestamps are derived by the shim |
 | **Effort levels** (`/variants`, `/thinking`, `/effort`) | opencode's variant picker *is* Ante's effort. The list reports what Ante is actually running — unsupported levels are rounded down |
@@ -100,7 +103,7 @@ Per-feature implementation notes and verification steps live in [`docs/implement
 | **Common commands** | `/compact`, `/rename`, `/copy`, `/export`, `/stats`, `/skills` — all backed by real Ante data |
 | **Interactions** | Model picker, `shift+tab` permission mode, `@` file completion, Herdr status reporting, full boot API. Multi-tab is temporarily disabled (`tabs.mode = "off"`) |
 | **Phone client** | The official OpenCode Android app pairs over QR and shares the same live session: prompts, approvals, AskUser forms, attachments, session folders. Token auth; no antex account, and prompts go straight to your machine. Push notifications use OpenCode's official end-to-end encrypted relay. Verified on a Pixel 9 Pro XL / Android 17 |
-| **Phone notifications** | Finished turns, permission requests and AskUser questions can notify the official Android app. Per-device and per-session `all` / `attention` / `none` levels, per-device and global pauses; the relay only sees an AES-256-GCM box |
+| **Phone notifications** | Finished turns, permission requests and AskUser questions can notify the official Android app. Permission notifications reply Allow / Deny, plus Always when the server can name the save scope. Per-device and per-session `all` / `attention` / `none` levels, per-device and global pauses; the relay only sees an AES-256-GCM box |
 | **Undo / redo** (`/undo`, `/redo`) | Wired to `Op::RewindSession`. Ante really rewrites its own `events.jsonl` and `meta.json` — this is not a UI overlay |
 | **`!` commands** | Run a shell command from the composer; output and exit code land in the transcript. Backed by `Op::ShellInput`, one request per `ShellOutput` |
 | **MCP servers** (`/mcps`) | Configured in `~/.ante/settings.json` (`mcp_servers`), empty until the first prompt, and **cannot be started/stopped from the UI** — Ante has no runtime switch |
@@ -140,6 +143,9 @@ yourself. `ante rage` is a manual, redacted bug-report bundle, not automatic tel
 | --- | --- |
 | **真数据流** | 起界、提示词送达、流式文本、推理、工具调用、审批、失败可见——全由垫片喂 Ante 的真事件 |
 | **会话** | 列表、恢复、恢复后继续、删除（`Ctrl+D` 两下，删的是 Ante 自己的存档目录）；**打开一条会话即从它的 `events.jsonl` 重建整份记录** |
+| **会话 id** | 一条对话只报一个公开 id：客户端 id → Ante 存档 id 的映射写在 `~/.ante/sessions/client_ids.json`（0600），并在存档目录的 `client_id.txt` 留副本。列表、`GET /api/session/{id}` 和推送都用它；JSON 可手工修复 |
+| **自动压缩** | Ante 按 `compact_at`（默认上下文的 90%）自动压缩；垫片把 `CompactStart` / `CompactEnd` 镜像给两端，只有客户端主动 `/compact` 才标 `manual`。垫片不自己发起压缩 |
+| **并发会话** | 每个活跃会话有自己的 `ante serve --stdio`；默认上限 8（`ANTEX_MAX_RUNTIMES`），空闲 30 分钟回收（`ANTEX_RUNTIME_IDLE_SECS`），全忙时新 prompt 返回 429 |
 | **插嘴与排队**（`Ctrl+S`） | 把排队消息插进正在跑的回合，带斜体 `Pending...` 角标。送到时机按 Ante 的真实边界判——**收下不算，下一个 step 开始才算模型读到** |
 | **输出速率**（`· N tok/s`） | 每步行尾的均值。客户端算式是 `Σ(output+reasoning) ÷ Σ(streamed−created)`，而 Ante 从不落盘「第一个 token 何时到」，两个时刻都由垫片反推 |
 | **思考档位**（`/variants`，别名 `/thinking`、`/effort`） | opencode 的档位选择器就是 Ante 的 effort。列表回报的是 Ante 实际在跑的档位——provider 支持不了会被它向下取整 |
@@ -153,7 +159,7 @@ yourself. `ante rage` is a manual, redacted bug-report bundle, not automatic tel
 | **常用命令** | `/compact`、`/rename`、`/copy`、`/export`、`/stats`、`/skills`——全部有真接口 |
 | **交互** | 模型选择、`shift+tab` 权限模式、`@` 文件补全、Herdr 状态上报、boot 接口全套。多标签**临时**关掉（`tabs.mode = "off"`） |
 | **手机客户端** | 官方 OpenCode Android App 扫码配对，共用同一条 live 会话：发消息、审批、AskUser、附件、会话目录。token 鉴权；无 antex 账号，提示词直达你的机器；推送通知走 OpenCode 官方 relay，端到端加密。已在 Pixel 9 Pro XL / Android 17 实测 |
-| **手机通知** | 回合完成、工具审批、AskUser 问题可通知官方 Android App。设备级/会话级 `all` / `attention` / `none`，设备级与全局暂停；relay 只看到 AES-256-GCM 密文 |
+| **手机通知** | 回合完成、工具审批、AskUser 问题可通知官方 Android App。审批通知可直接 Allow / Deny；服务端能给出保存范围时还有 Always。设备级/会话级 `all` / `attention` / `none`，设备级与全局暂停；relay 只看到 AES-256-GCM 密文 |
 | **回溯**（`/undo`、`/redo`） | 接到 Ante 的 `Op::RewindSession`。**Ante 会改写自己的 `events.jsonl` 与 `meta.json`**，不是前端遮一层 |
 | **`!` 命令** | composer 里 `!cmd` 直接跑 shell，输出与退出码进转录，走 `Op::ShellInput`，一个请求换一个 `ShellOutput` |
 | **MCP 服务器**（`/mcps`） | 配在 `~/.ante/settings.json` 的 `mcp_servers`，**第一个提示词之前列表是空的**，面板里**不能启停**——Ante 没有运行时开关 |
@@ -338,7 +344,7 @@ ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
 tailscale serve --bg http://127.0.0.1:41999
 ```
 
-Limitations: in-session `/cd`, background shells, server media references and slash commands other than `/compact` are unsupported; `/fork` works for the current conversation or a boundary sent by this process. AskUser forms, permissions, session folders and file uploads (`$TMPDIR/uploads`) work. Sessions are independent: each has its own Ante connection, so the TUI and phone can stay on different sessions and run them concurrently. The session list reports one public id per conversation (the client id when known, otherwise Ante's archive id), so both clients address the same conversation.
+Limitations: in-session `/cd`, background shells, server media references and slash commands other than `/compact` are unsupported; `/fork` works for the current conversation or a boundary sent by this process. AskUser forms, permissions, session folders and file uploads (`$TMPDIR/uploads`) work. Sessions are independent: each has its own Ante connection, so the TUI and phone can stay on different sessions and run them concurrently. The session list reports one public id per conversation (the client id when known, otherwise Ante's archive id), backed by `~/.ante/sessions/client_ids.json` and the archive's `client_id.txt`; the JSON is hand-editable, so both clients address the same conversation.
 
 ## 使用
 
@@ -404,7 +410,7 @@ ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
 tailscale serve --bg http://127.0.0.1:41999
 ```
 
-限制：会话内 `/cd`、后台 shell、服务端 media 引用、除 `/compact` 外的 slash 命令不支持；`/fork` 只支持当前会话或本进程发送过的边界。AskUser 表单、审批、会话目录和附件上传（`$TMPDIR/uploads`）可用。每个会话有独立的 Ante 连接，TUI 和手机可以停在不同会话上并发跑；会话列表对一条对话只报一个公开 id（知道客户端 id 就用它，否则用 Ante 存档 id），两端因此指向同一条会话。
+限制：会话内 `/cd`、后台 shell、服务端 media 引用、除 `/compact` 外的 slash 命令不支持；`/fork` 只支持当前会话或本进程发送过的边界。AskUser 表单、审批、会话目录和附件上传（`$TMPDIR/uploads`）可用。每个会话有独立的 Ante 连接，TUI 和手机可以停在不同会话上并发跑；会话列表对一条对话只报一个公开 id（知道客户端 id 就用它，否则用 Ante 存档 id），映射存在 `~/.ante/sessions/client_ids.json`，存档目录的 `client_id.txt` 是副本；JSON 可手工修复，两端因此指向同一条会话。
 
 ---
 
@@ -716,7 +722,8 @@ throughput · effort levels · `/connect` · model and provider lists · quota s
 reconnect and session repair · terminal restoration · `/compact` `/rename` `/copy` `/export` `/stats`
 `/skills` · undo/redo · `!` commands · MCP servers · model picker · `shift+tab` permission modes ·
 `@` file completion · Herdr status reporting · startup self-check · dual-platform packaging ·
-Android client (pairing, token auth, AskUser forms, uploads, session folders) · `/fork` (current
+Android client (pairing, token auth, AskUser forms, uploads, session folders) · phone notifications ·
+per-session runtimes · durable client-id index · auto-compaction mirroring · `/fork` (current
 conversation, or a boundary sent by this process).
 
 ## 已完成
@@ -727,7 +734,8 @@ conversation, or a boundary sent by this process).
 模型与供应商列表 · 侧栏额度面板 · 待办 · 贴图 · 断线重连与会话修复 · 终端还原 ·
 `/compact` `/rename` `/copy` `/export` `/stats` `/skills` · 回溯 · `!` 命令 · MCP 服务器 ·
 模型选择 · `shift+tab` 权限模式 · `@` 文件补全 · Herdr 状态上报 · 启动自检 · 双平台打包 ·
-Android 客户端（配对、token 鉴权、AskUser 表单、附件上传、会话目录）· `/fork`（当前会话，或本进程发送过的边界）。
+Android 客户端（配对、token 鉴权、AskUser 表单、附件上传、会话目录）· 手机通知 ·
+每会话 runtime · 客户端 id 持久索引 · 自动压缩镜像 · `/fork`（当前会话，或本进程发送过的边界）。
 
 ---
 
@@ -739,15 +747,16 @@ Reachable but not built yet.
   field for it. New sessions can choose their folder (the Android project sheet does), but changing it
   inside a running session is not possible; the shim answers `400` with an explanation and the TUI shows
   it as a toast. `/cd` before a session exists is pure client behaviour and works normally.
-- **Real session tabs** — the blocker is upstream: it needs the server to drive several sessions at once
-  while the shim holds a single Ante connection. Verify Ante can do that before touching the shim.
+- **Real session tabs** — the shim now runs one Ante connection per live session; what remains is the
+  client side. Tabs are still forced off, and each tab prefetches every session's state. Re-enable the
+  entry in the vendored client only after that tab/state behaviour is checked.
 
 ## 待做
 
 做得到、还没做。
 
 - **会话内 `/cd`** —— Ante 的目录在建会话时由 `SessionRequest.cwd` 定死，`SessionUpdate` 里没有这个字段。新会话可以选目录（Android 的 Project 选择器已接），但运行中的会话改不了；垫片回 `400` + 说明，TUI 原样弹在 toast 里。**没开会话时**的 `/cd` 是纯客户端行为，照常可用。
-- **真多标签** —— 卡在上游：要服务端同时驱动多条会话，而垫片只有一条 Ante 连接。先验证 Ante 侧能否并发驱动，再谈垫片改造。
+- **真多标签** —— 垫片现在按会话建独立 Ante runtime；剩下的是客户端：tabs 仍被强制关掉，且每个标签会预取所有会话的状态。先理清客户端的标签/状态行为，再打开入口。
 
 ---
 
@@ -760,7 +769,6 @@ rather than left as dead entries.
 | --- | --- |
 | `/share`, `/unshare` | No cloud sharing; the client itself reports "not implemented for V2 sessions" |
 | `/status` | No session status API |
-| `/pair` | No device pairing (`/api/pair` answers empty). `/connect` is **not** in this list — it works |
 | `/diff`, `/worktrees` | No diff / VCS / worktree concept. `/api/vcs` answers an empty branch so the location label does not show a fake `:main` |
 | `/terminal`, Terminals panel | No PTY. `Bash` is a tool call and `!cmd` is fire-and-forget — neither is a terminal |
 | `/plugins`, `/btw` | No opencode plugin system; `/btw` needs an independent generate op |
@@ -776,7 +784,6 @@ Ante 底层没这个概念，写多少垫片代码也变不出来。这些是从
 | --- | --- |
 | `/share`、`/unshare` | 无云端分享；客户端自己也报 "not implemented for V2 sessions" |
 | `/status` | 无会话状态接口 |
-| `/pair` | 无设备配对（`/api/pair` 只答空）。**`/connect` 不在此列**——它能用 |
 | `/diff`、`/worktrees` | 无 diff / VCS / worktree 概念。`/api/vcs` 答空分支，位置标签才不会挂上假 `:main` |
 | `/terminal`、Terminals 面板 | 无 PTY。`Bash` 是工具调用、`!cmd` 是跑完即止，都不是终端 |
 | `/plugins`、`/btw` | 无 opencode 插件系统；`/btw` 要的是独立 generate op |
