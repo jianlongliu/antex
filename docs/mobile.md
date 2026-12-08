@@ -4,8 +4,9 @@ antex 兼容官方 OpenCode Android 客户端 `ai.opencode.mobilecode`，不需�
 手机和 TUI 是同一个常驻 antex server 的两个客户端：它们共用同一条 live Ante
 会话，消息、流式输出、工具审批、AskUser 表单和附件都走同一套 v2 HTTP/SSE 协议。
 
-没有 antex 账号，也没有 antex 中转：App 直接连你机器上的 `42100`，网络可以是
-同一局域网、Tailscale 或 ZeroTier。
+没有 antex 账号，提示词也不经过 antex 中转：App 直接连你机器上的 `42100`，网络可以是
+同一局域网、Tailscale 或 ZeroTier。系统推送通知走 OpenCode 官方 relay，内容由手机
+自己的密钥做端到端加密（见「推送通知」）。
 
 ## 快速连接
 
@@ -59,6 +60,40 @@ firewall-cmd --zone=public --query-port=42100/tcp
 - 列出/恢复会话、选择新会话目录。
 - `fork` 当前会话（或本进程发送过的边界）。
 - 断线重连；token 持久化。
+- 系统通知：回合完成、工具审批、AskUser 问题（需在 App 里打开通知）。
+
+## 推送通知
+
+App 打开通知后，会通过 `/api/experimental/push` 注册一个 relay 回调和它自己的
+P-256 公钥。服务端按 `ECDH(P-256) → HKDF-SHA256 → AES-256-GCM` 封装通知，只把
+密文投到 OpenCode 官方 relay：
+
+- `https://opencode-notify-relay.anomalyco.workers.dev`
+- `https://notify.dev.opencode.ai`
+
+只接受这两家的 `/v2/notify/<token>` https 回调，其他地址注册会返回 400。antex 不保存
+手机的推送 token，也不需要 antex 账号。
+
+级别是 `all` / `attention` / `none`：
+
+- 设备默认级别、单设备单会话级别、全局会话级别，优先级从具体到宽泛。
+- `attention` 只收审批和问题；`none` 静音；`paused` 可单独暂停一台设备或全部。
+- 设备、铃铛和暂停状态存在 `~/.local/state/antex/push.json`（0600）。设
+  `ANTEX_PUSH_STATE=off` 可完全关闭推送注册与投递。
+
+通知内容只包含会话标题、结果/审批摘要和少量结构化字段；过大的字段会被截断并标记
+`truncated`。
+
+自动化测试覆盖注册、加密回环和路由；实际 relay 投递发生在手机上，取决于 App 的
+通知权限和官方 relay，需要在真机上验证。
+
+## 资源与并发
+
+- 每个活跃会话有一个独立的 `ante serve --stdio`。默认最多同时保留 8 个
+  （`ANTEX_MAX_RUNTIMES`）；达到上限时先回收最久空闲的 runtime。
+- 空闲 30 分钟回收（`ANTEX_RUNTIME_IDLE_SECS`，设为 `0` 关闭）。正在跑的回合、排队
+  中的提示词和运行中的 shell 不会被回收。
+- 所有 runtime 都忙且达到上限时，新 prompt 返回 429，不会悄悄超出上限。
 
 ## 注意事项
 

@@ -95,11 +95,12 @@ Per-feature implementation notes and verification steps live in [`docs/implement
 | **Quota sidebar** (`▼ Quota`) | DeepSeek balance, Command Code 5h/W/M + balance, ChatGPT subscription windows, OpenCode Go usage. Only providers with working credentials appear; `Unavailable` is reserved for real failures |
 | **Todos** (`▼ Todo`) | The sidebar list is derived from Ante's `TodoWrite` tool calls. Requires `include_tools: ["TodoWrite"]` at session start — Ante 0.3 does not offer it by default, and `SessionUpdate`/`ResumeSession` cannot add it, so **existing sessions must be reopened** |
 | **Image paste** | Paste and send. Ante caps at ≈240KB base64 / ≈170KB raw; the shim compresses to ≤160KB and says so when it cannot |
-| **Reconnect** | Backoff reconnect, honest `/api/health`, one transcript notice, queued messages survive the gap. Sessions whose turn was killed mid-flight are repaired (`src/repair.rs`) so you can keep talking |
+| **Reconnect** | Backoff reconnect, honest `/api/health` (per-runtime aggregate), one transcript notice, queued messages survive the gap, and a reconnecting SSE client replays from a 1024-frame `Last-Event-ID` ring. Sessions whose turn was killed mid-flight are repaired (`src/repair.rs`) so you can keep talking |
 | **Terminal is never held hostage** | Catchable signals are forwarded to the client, which restores raw mode. On Linux the client is bound with `PR_SET_PDEATHSIG`, so even `SIGKILL` is survivable (macOS lacks this mechanism and can still orphan) |
 | **Common commands** | `/compact`, `/rename`, `/copy`, `/export`, `/stats`, `/skills` — all backed by real Ante data |
 | **Interactions** | Model picker, `shift+tab` permission mode, `@` file completion, Herdr status reporting, full boot API. Multi-tab is temporarily disabled (`tabs.mode = "off"`) |
-| **Phone client** | The official OpenCode Android app pairs over QR and shares the same live session: prompts, approvals, AskUser forms, attachments, session folders. Token auth; no antex account or relay. Verified on a Pixel 9 Pro XL / Android 17 |
+| **Phone client** | The official OpenCode Android app pairs over QR and shares the same live session: prompts, approvals, AskUser forms, attachments, session folders. Token auth; no antex account, and prompts go straight to your machine. Push notifications use OpenCode's official end-to-end encrypted relay. Verified on a Pixel 9 Pro XL / Android 17 |
+| **Phone notifications** | Finished turns, permission requests and AskUser questions can notify the official Android app. Per-device and per-session `all` / `attention` / `none` levels, per-device and global pauses; the relay only sees an AES-256-GCM box |
 | **Undo / redo** (`/undo`, `/redo`) | Wired to `Op::RewindSession`. Ante really rewrites its own `events.jsonl` and `meta.json` — this is not a UI overlay |
 | **`!` commands** | Run a shell command from the composer; output and exit code land in the transcript. Backed by `Op::ShellInput`, one request per `ShellOutput` |
 | **MCP servers** (`/mcps`) | Configured in `~/.ante/settings.json` (`mcp_servers`), empty until the first prompt, and **cannot be started/stopped from the UI** — Ante has no runtime switch |
@@ -108,7 +109,7 @@ Per-feature implementation notes and verification steps live in [`docs/implement
 
 ## Mobile / 手机
 
-antex 新增远程手机连接：官方 OpenCode Android App（`ai.opencode.mobilecode`）可以连接同一个常驻 `42100` server，和 TUI 共用同一条 live Ante 会话。手机端支持发消息、流式输出、工具审批、AskUser、附件和会话目录；二维码配对，token 持久化，直连 LAN / Tailscale / ZeroTier，无 antex 账号或中转。
+antex 新增远程手机连接：官方 OpenCode Android App（`ai.opencode.mobilecode`）可以连接同一个常驻 `42100` server，和 TUI 共用同一条 live Ante 会话。手机端支持发消息、流式输出、工具审批、AskUser、附件和会话目录；二维码配对，token 持久化，直连 LAN / Tailscale / ZeroTier，提示词不经过 antex 账号或中转。推送通知走 OpenCode 官方 relay，内容由手机公钥做端到端加密。
 
 ```sh
 antex                    # TUI client; starts/attaches to the 42100 service
@@ -147,11 +148,12 @@ yourself. `ante rage` is a manual, redacted bug-report bundle, not automatic tel
 | **侧栏额度面板**（`▼ Quota`） | DeepSeek 余额、Command Code 的 5h/W/M + 余额、ChatGPT 订阅窗口、OpenCode Go 用量。**配过凭据、且订阅可用**的才出现；`Unavailable` 只留给真故障 |
 | **待办**（`▼ Todo`） | 数据就是 Ante 的 `TodoWrite` 工具调用。新建会话时 `StartSession.include_tools` 要 **`TodoWrite`**——Ante 0.3 默认工具集里没有它，而 `SessionUpdate`/`ResumeSession` 都带不了这个参数，**所以旧会话要重开才有** |
 | **贴图** | 粘贴即发。Ante 侧硬上限 ≈240KB base64（≈170KB 原文件），垫片先压到 160KB 以内，压不下就明说 |
-| **断线重连** | 退避重连 + `/api/health` 说真话 + 转录里一行说明，掉线期间排队的消息不丢。**回合没跑完就被杀掉的会话照样接着聊**（`src/repair.rs` 补 `meta.json`/`dialog.json`） |
+| **断线重连** | 退避重连 + `/api/health` 按 runtime 聚合说真话 + 转录里一行说明，掉线期间排队的消息不丢；SSE 客户端带 `Last-Event-ID` 重连时从 1024 帧环形缓冲增量补发。**回合没跑完就被杀掉的会话照样接着聊**（`src/repair.rs` 补 `meta.json`/`dialog.json`） |
 | **终端不会被占住** | 一体化模式下垫片或客户端死掉，终端都会回到可用 shell。可捕获信号由垫片转给客户端；Linux 上另用 `PR_SET_PDEATHSIG` 兜住 `SIGKILL`（**macOS 没有这个机制，仍会留孤儿**） |
 | **常用命令** | `/compact`、`/rename`、`/copy`、`/export`、`/stats`、`/skills`——全部有真接口 |
 | **交互** | 模型选择、`shift+tab` 权限模式、`@` 文件补全、Herdr 状态上报、boot 接口全套。多标签**临时**关掉（`tabs.mode = "off"`） |
-| **手机客户端** | 官方 OpenCode Android App 扫码配对，共用同一条 live 会话：发消息、审批、AskUser、附件、会话目录。token 鉴权；无 antex 账号/中转。已在 Pixel 9 Pro XL / Android 17 实测 |
+| **手机客户端** | 官方 OpenCode Android App 扫码配对，共用同一条 live 会话：发消息、审批、AskUser、附件、会话目录。token 鉴权；无 antex 账号，提示词直达你的机器；推送通知走 OpenCode 官方 relay，端到端加密。已在 Pixel 9 Pro XL / Android 17 实测 |
+| **手机通知** | 回合完成、工具审批、AskUser 问题可通知官方 Android App。设备级/会话级 `all` / `attention` / `none`，设备级与全局暂停；relay 只看到 AES-256-GCM 密文 |
 | **回溯**（`/undo`、`/redo`） | 接到 Ante 的 `Op::RewindSession`。**Ante 会改写自己的 `events.jsonl` 与 `meta.json`**，不是前端遮一层 |
 | **`!` 命令** | composer 里 `!cmd` 直接跑 shell，输出与退出码进转录，走 `Op::ShellInput`，一个请求换一个 `ShellOutput` |
 | **MCP 服务器**（`/mcps`） | 配在 `~/.ante/settings.json` 的 `mcp_servers`，**第一个提示词之前列表是空的**，面板里**不能启停**——Ante 没有运行时开关 |

@@ -10,13 +10,16 @@ name = "antex"
 path = "src/main.rs"
 
 [dependencies]
+aes-gcm = "0.10"
 ante-sdk = "0.4.1"
 base64 = "0.22"
 chrono = "0.4"
 axum = "0.8"
 futures = "0.3"
 getrandom = "0.4"
+hkdf = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+p256 = { version = "0.13", features = ["ecdh"] }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 # One-command mode ties the client's lifetime to ours (`PR_SET_PDEATHSIG`), so a
 # killed shim cannot leave an orphan TUI owning the terminal. Unix-only, and
