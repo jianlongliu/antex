@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>antex — two lines, one interchange</title>
+  <title>antex — three lines, one interchange</title>
   <meta name="description" content="antex lets opencode's TUI drive Ante: one Rust shim implements opencode's v2 server protocol, the interface comes from OpenTUI, and every byte of data comes from Ante. The official OpenCode Android app can pair with the same live session.">
   <meta name="theme-color" content="#f4f3ee">
-  <meta property="og:title" content="antex — two lines, one interchange">
+  <meta property="og:title" content="antex — three lines, one interchange">
   <meta property="og:description" content="opencode's interface, wired to Ante's backend. Ante stays unvendored; the official OpenCode Android app pairs with the same session over QR.">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
@@ -37,11 +37,12 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>Two lines.<br>One interchange.</h1>
+        <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>Three lines.<br>One interchange.</h1>
         <p class="lede"><b>opencode's interface, wired to Ante's backend.</b> antex is the interchange between them: one Rust shim speaks opencode's v2 server protocol while every message, tool call, and token comes from Ante. Ante stays unvendored and upgrades on its own. The official OpenCode Android app can pair with the same persistent session by QR.</p>
-        <div class="routes" aria-label="Two lines">
+        <div class="routes" aria-label="Three lines">
           <span class="route a"><i aria-hidden="true"></i>A line · Ante backend</span>
           <span class="route b"><i aria-hidden="true"></i>B line · OpenTUI interface</span>
+          <span class="route c"><i aria-hidden="true"></i>C line · OpenCode App</span>
         </div>
         <div class="hero-actions">
           <button class="btn primary" type="button" data-copy-first>Copy install command</button>
@@ -54,8 +55,8 @@
         <div class="map-head"><span><b>Line map</b> · architecture</span><span>Figure 01 / 2026.12</span></div>
         <div class="map-canvas">
           <svg viewBox="0 0 760 470" role="group" aria-labelledby="map-title map-desc" preserveAspectRatio="xMidYMid meet">
-            <title id="map-title">Ante and OpenTUI meet at the antex interchange</title>
-            <desc id="map-desc">The blue A line is the Ante backend, the red B line is the OpenTUI interface, and they meet at the antex interchange. antex is the protocol shim in the middle.</desc>
+            <title id="map-title">Ante, OpenTUI and the OpenCode app meet at the antex interchange</title>
+            <desc id="map-desc">The blue A line is the Ante backend, the red B line is the OpenTUI interface, and the green C line is the official OpenCode Android app; all three meet at the antex interchange. antex is the protocol shim in the middle.</desc>
             <defs>
               <pattern id="transit-grid" width="38" height="38" patternUnits="userSpaceOnUse">
                 <path class="map-grid" d="M38 0H0V38"/>
@@ -64,6 +65,7 @@
             <rect width="760" height="470" fill="url(#transit-grid)"/>
             <path class="rail-a" d="M-20 250 C 120 250, 150 250, 250 250 S 390 250, 430 250 S 560 250, 780 250"/>
             <path class="rail-b" d="M470 -20 C 470 90, 470 120, 470 200 S 470 330, 470 490"/>
+            <path class="rail-c" d="M470 250 C 520 315, 590 375, 680 400"/>
 
             <a class="map-station" href="#overview" aria-label="Ante backend">
               <circle class="station-dot" cx="150" cy="250" r="10"/>
@@ -85,6 +87,10 @@
               <circle class="station-dot" cx="470" cy="400" r="10"/>
               <circle class="station-core" cx="470" cy="400" r="3"/>
             </a>
+            <a class="map-station" href="#mobile" aria-label="OpenCode app on the phone">
+              <circle class="station-dot" cx="680" cy="400" r="10"/>
+              <circle class="station-core" cx="680" cy="400" r="3"/>
+            </a>
 
             <text class="map-label" x="150" y="222" text-anchor="middle">Ante</text>
             <text class="map-sub" x="150" y="281" text-anchor="middle">agent runtime</text>
@@ -96,16 +102,20 @@
             <text class="map-sub" x="490" y="112">session view / composer</text>
             <text class="map-sub" x="66" y="236">A line · backend</text>
             <text class="map-sub" x="486" y="340">B line · interface</text>
+            <text class="map-sub" x="590" y="330" text-anchor="middle">C line · phone</text>
+            <text class="map-label" x="680" y="371" text-anchor="middle">OpenCode App</text>
+            <text class="map-sub" x="680" y="432" text-anchor="middle">phone · second screen</text>
             <text class="map-label" x="490" y="390">OpenTUI</text>
             <text class="map-sub" x="490" y="415">tools / approvals</text>
           </svg>
         </div>
-        <div class="mobile-route" aria-label="The Ante to OpenTUI interchange">
+        <div class="mobile-route" aria-label="Ante, OpenTUI and the OpenCode app">
           <div class="mr-stop"><span class="mr-dot a" aria-hidden="true"></span><span><b>Ante</b><em>backend · agent runtime</em></span></div>
           <div class="mr-stop"><span class="mr-dot x" aria-hidden="true"></span><span><b>antex</b><em>interchange · v2 protocol shim</em></span></div>
           <div class="mr-stop"><span class="mr-dot b" aria-hidden="true"></span><span><b>OpenTUI</b><em>interface · session view and composer</em></span></div>
+          <div class="mr-stop"><span class="mr-dot c" aria-hidden="true"></span><span><b>OpenCode App</b><em>phone · same session</em></span></div>
         </div>
-        <div class="map-legend"><span><i class="a" aria-hidden="true"></i>A line · Ante</span><span><i class="b" aria-hidden="true"></i>B line · OpenTUI</span><span>Interchange = protocol shim</span><a class="map-showcase" href="showcase-en.html">Real interface →</a></div>
+        <div class="map-legend"><span><i class="a" aria-hidden="true"></i>A line · Ante</span><span><i class="b" aria-hidden="true"></i>B line · OpenTUI</span><span><i class="c" aria-hidden="true"></i>C line · App</span><span>Interchange = protocol shim</span><a class="map-showcase" href="showcase-en.html">Real interface →</a></div>
       </div>
     </section>
 
@@ -126,7 +136,7 @@
       <div class="wrap section-grid">
         <div class="section-head">
           <h2 id="overview-title">Why an interchange, not a fork.</h2>
-          <p>Ante owns the backend, OpenTUI owns the interface; antex swallows neither. It only performs the protocol interchange in the middle. Both ends upgrade independently; the protocol is the only coupling.</p>
+          <p>Ante owns the backend; OpenTUI and the OpenCode app own the interface. antex swallows neither. Each client upgrades independently; the protocol is the only coupling.</p>
         </div>
         <div class="route-line">
           <article class="stop">

@@ -28,6 +28,7 @@
   --blue-dark: #163a75;
   --red: #b23a2b;
   --red-dark: #8f2e24;
+  --green: #2f7d5a;
   --yellow: #e9b949;
   --white: #ffffff;
   --sans: "Overpass", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -301,6 +302,10 @@ html[lang="en"] .hero h1 {
   background: var(--red);
 }
 
+.route.c i {
+  background: var(--green);
+}
+
 .hero-actions {
   display: flex;
   flex-wrap: wrap;
@@ -425,6 +430,13 @@ html[lang="en"] .hero h1 {
   fill: none;
 }
 
+.rail-c {
+  stroke: var(--green);
+  stroke-width: 11;
+  stroke-linecap: round;
+  fill: none;
+}
+
 .station-dot {
   fill: var(--panel);
   stroke: var(--ink);
@@ -495,6 +507,10 @@ html[lang="en"] .hero h1 {
 
 .map-legend .b {
   background: var(--red);
+}
+
+.map-legend .c {
+  background: var(--green);
 }
 
 .map-showcase {
@@ -941,7 +957,8 @@ html[lang="en"] .hero h1 {
 
 @media (prefers-reduced-motion: no-preference) {
   .rail-a,
-  .rail-b {
+  .rail-b,
+  .rail-c {
     stroke-dasharray: 1400;
     stroke-dashoffset: 1400;
     animation: draw-rail 1.15s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
@@ -949,6 +966,10 @@ html[lang="en"] .hero h1 {
 
   .rail-b {
     animation-delay: 0.18s;
+  }
+
+  .rail-c {
+    animation-delay: 0.36s;
   }
 
   .map-station .station-dot,
@@ -1130,7 +1151,7 @@ html[lang="en"] .hero h1 {
     top: 1.6rem;
     bottom: 1.6rem;
     width: 6px;
-    background: linear-gradient(180deg, var(--blue) 0 45%, var(--ink) 45% 55%, var(--red) 55%);
+    background: linear-gradient(180deg, var(--blue) 0 35%, var(--ink) 35% 45%, var(--red) 45% 75%, var(--green) 75%);
   }
 
   .mr-stop {
@@ -1163,6 +1184,10 @@ html[lang="en"] .hero h1 {
 
   .mr-dot.b {
     background: var(--red);
+  }
+
+  .mr-dot.c {
+    background: var(--green);
   }
 
   .mr-stop b {
