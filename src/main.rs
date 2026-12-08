@@ -8894,7 +8894,17 @@ async fn events(
     let last = headers
         .get("last-event-id")
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok());
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|last| {
+            let latest = store.event_seq.load(std::sync::atomic::Ordering::Relaxed);
+            let cursor = resume_cursor(last, latest);
+            if cursor != last {
+                log_line(&format!(
+                    "sse: Last-Event-ID {last} 比本进程的游标 {latest} 还新，按新连接重放环形缓冲"
+                ));
+            }
+            cursor
+        });
     let index = store.event_index.clone();
     let mut replayed: Vec<(u64, Value)> = Vec::new();
     let mut cursor = last.unwrap_or(0);
@@ -8955,6 +8965,14 @@ async fn events(
         },
     );
     Sse::new(first.chain(replay).chain(live)).keep_alive(KeepAlive::default())
+}
+
+/// The sequence restarts at 1 with every process, so a `Last-Event-ID` above
+/// the newest cursor cannot belong to this one. Trusting it would filter every
+/// live frame until the sequence caught up — after a restart that is silence.
+/// Treat it as a cold connection: replay the ring from its first frame.
+fn resume_cursor(last: u64, latest: u64) -> u64 {
+    if last > latest { 0 } else { last }
 }
 
 fn frame(event: &Value, seq: u64) -> Event {
@@ -12068,6 +12086,18 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert!(log[0].0 < log[1].0);
         assert_eq!(store.event_index.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_cursor_from_a_previous_process_does_not_silence_the_new_one() {
+        // A restarted shim starts its sequence over; the phone still carries
+        // the old process's last id. It must not filter the new process's
+        // frames until the sequence catches up.
+        assert_eq!(resume_cursor(42, 0), 0);
+        assert_eq!(resume_cursor(42, 7), 0);
+        // Same-process cursors are honoured, including the current one.
+        assert_eq!(resume_cursor(7, 42), 7);
+        assert_eq!(resume_cursor(42, 42), 42);
     }
 
     #[tokio::test]
