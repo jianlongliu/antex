@@ -1390,12 +1390,31 @@ impl Ante {
     /// Close the row opened by [`Ante::begin_compaction`]. A missing start —
     /// a replayed stream that skipped it, say — falls back to `auto`, which is
     /// the only kind Ante can start without a client asking.
+    ///
+    /// Clears `compact_requested` too: a `CompactEnd` can arrive for a request
+    /// whose `CompactStart` was dropped, and a stale request flag would make the
+    /// timeout watchdog report a compaction that already finished.
     fn end_compaction(&self) -> &'static str {
+        self.compact_requested
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self.compaction_reason
             .lock()
             .ok()
             .and_then(|mut slot| slot.take())
             .unwrap_or("auto")
+    }
+
+    /// Whether a compaction the client asked for is still in flight. Ante may
+    /// never answer (no `CompactEnd`, no failed `TurnEnd`), and the watchdog
+    /// uses this to decide when to give up.
+    fn compaction_pending(&self) -> bool {
+        self.compact_requested
+            .load(std::sync::atomic::Ordering::SeqCst)
+            || self
+                .compaction_reason
+                .lock()
+                .map(|slot| slot.is_some())
+                .unwrap_or(false)
     }
 
     /// Whether a "backend is gone" row is due, and if so take the slot. Called
@@ -5401,7 +5420,61 @@ async fn session_compact(
         json!({ "inboxID": input_id, "sessionID": id }),
         &id,
     );
+    // Ante 的压缩在摘要请求无回执时既不报错也不结束，客户端会一直停在
+    // “压缩中”。看门狗超时后补发 failed，把状态收回来。
+    spawn_compact_watchdog(store.clone(), id.clone());
     Ok(Json(json!({ "data": item })))
+}
+
+/// 手动 `/compact` 的兜底时间。大上下文的摘要本来就要几分钟，超过这个
+/// 时间还没有任何结束事件，就当 Ante 卡死并通知客户端。
+const COMPACT_TIMEOUT_SECS: u64 = 600;
+
+/// 守着一次客户端发起的压缩：`session_compact` 只负责把请求交给 Ante，
+/// Ante 若一直不回答（既没有 `CompactEnd`，也没有失败），这里在超时后
+/// 补发 `session.compaction.failed`，不让 UI 无限等待。
+fn spawn_compact_watchdog(store: Store, session: String) {
+    tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now()
+            + tokio::time::Duration::from_secs(COMPACT_TIMEOUT_SECS);
+        loop {
+            if !store.ante.compaction_pending() {
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+        }
+        if !store.ante.compaction_pending() {
+            return;
+        }
+        let reason = store.ante.end_compaction();
+        let recent = store.ante.last_user.lock().map(|s| s.clone()).unwrap_or_default();
+        let model_now = store
+            .ante
+            .model
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .unwrap_or_else(active_model);
+        store.publish_durable(
+            "session.compaction.failed",
+            json!({
+                "sessionID": session,
+                "reason": reason,
+                "recent": recent,
+                "error": {
+                    "type": "compaction_failed",
+                    "message": format!("Ante did not finish compaction within {COMPACT_TIMEOUT_SECS}s"),
+                },
+            }),
+            &session,
+        );
+        log_line(&format!(
+            "ante: 压缩超过 {COMPACT_TIMEOUT_SECS}s 没有结束，已按失败通知客户端"
+        ));
+    });
 }
 
 /// A route the shim knows it cannot serve. A 404 is the client's own
