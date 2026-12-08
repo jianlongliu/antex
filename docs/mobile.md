@@ -62,6 +62,22 @@ firewall-cmd --zone=public --query-port=42100/tcp
 - 断线重连；token 持久化。
 - 系统通知：回合完成、工具审批、AskUser 问题（需在 App 里打开通知）。
 
+## 会话 id 与手动修复
+
+`~/.ante/sessions/client_ids.json` 是客户端 id → Ante 存档 id 的持久索引（0600，
+纯 JSON）。新会话在 `SessionStart` 时就写入，不依赖 Ante 的存档目录是否已经建好；
+`sessions/<archive>/client_id.txt` 是同一对 id 的副本。列表、`GET /api/session/{id}`
+和推送都优先使用客户端 id，所以重启后手机和 TUI 仍指向同一条会话。
+
+映射丢失或写错时，手工补一行即可（键是客户端 id，值是存档 id）：
+
+```json
+{"ses_client_example": "ses_01M9EXAMPLEARCHIVE"}
+```
+
+保存后重启 antex 服务（不重启也会在下一次列表/启动时读取）。删除会话时索引项会
+自动移除。
+
 ## 推送通知
 
 App 打开通知后，会通过 `/api/experimental/push` 注册一个 relay 回调和它自己的

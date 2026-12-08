@@ -1167,6 +1167,13 @@ struct Ante {
     effort: Arc<Mutex<Option<String>>>,
     /// Last prompt, used as the `recent` field compaction events require.
     last_user: Arc<Mutex<String>>,
+    /// A client asked for `/compact` and Ante has not answered yet. Ante's
+    /// compaction events carry no reason, so this is what separates a manual
+    /// compaction from one Ante started on its own.
+    compact_requested: Arc<std::sync::atomic::AtomicBool>,
+    /// The reason of the compaction row currently open: written when
+    /// `CompactStart` lands, read back when `CompactEnd` closes it.
+    compaction_reason: Arc<Mutex<Option<&'static str>>>,
     /// A turn is running. Decides between handing text to Ante as a queued input
     /// and steering it into the turn already in flight.
     busy: Arc<std::sync::atomic::AtomicBool>,
@@ -1307,6 +1314,8 @@ impl Ante {
             model: Arc::new(Mutex::new(None)),
             effort: Arc::new(Mutex::new(None)),
             last_user: Arc::new(Mutex::new(String::new())),
+            compact_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            compaction_reason: Arc::new(Mutex::new(None)),
             busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             execution: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::new(Mutex::new(HashMap::new())),
@@ -1359,6 +1368,34 @@ impl Ante {
         if let Some(wait) = self.fork_wait.lock().ok().and_then(|mut slot| slot.take()) {
             let _ = wait.send(Err("Ante connection ended before the fork answered".to_string()));
         }
+        self.compact_requested.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut reason) = self.compaction_reason.lock() {
+            *reason = None;
+        }
+    }
+
+    /// The reason for the compaction row Ante is opening. A client `/compact`
+    /// consumes its request; anything else is Ante's own auto-compaction.
+    fn begin_compaction(&self) -> &'static str {
+        let manual = self
+            .compact_requested
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        let reason = if manual { "manual" } else { "auto" };
+        if let Ok(mut slot) = self.compaction_reason.lock() {
+            *slot = Some(reason);
+        }
+        reason
+    }
+
+    /// Close the row opened by [`Ante::begin_compaction`]. A missing start —
+    /// a replayed stream that skipped it, say — falls back to `auto`, which is
+    /// the only kind Ante can start without a client asking.
+    fn end_compaction(&self) -> &'static str {
+        self.compaction_reason
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .unwrap_or("auto")
     }
 
     /// Whether a "backend is gone" row is due, and if so take the slot. Called
@@ -4370,9 +4407,10 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         log_line(&format!("ante: 会话 {client} 的存档是 {archive}"));
                         store.ante.remember_archive(&client, archive.clone());
                         store.remember_runtime_alias(&client, &archive);
-                        // Persist the pair: the public id is the client's, and
-                        // after a restart the list must hand that same id back
-                        // or the next open would start a second Ante session.
+                        // The index lands now; the sidecar waits for Ante to
+                        // create the archive directory, which has not happened
+                        // at SessionStart.
+                        write_client_index(&archive, &client);
                         write_client_id(&archive, &client);
                     }
                     // What the session actually runs, effort included. A restored
@@ -4726,10 +4764,11 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             // CompactStart/CompactEnd, handled below.
             Evt::Info(notice) => {
                 if notice.headline.to_ascii_lowercase().contains("nothing to compact") {
+                    let reason = store.ante.begin_compaction();
                     let recent = store.ante.last_user.lock().map(|s| s.clone()).unwrap_or_default();
                     store.publish_durable(
                         "session.compaction.started",
-                        json!({ "sessionID": session, "reason": "manual", "recent": recent }),
+                        json!({ "sessionID": session, "reason": reason, "recent": recent }),
                         &session,
                     );
                     let text = notice.to_string();
@@ -4745,13 +4784,14 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         "session.compaction.ended",
                         json!({
                             "sessionID": session,
-                            "reason": "manual",
+                            "reason": reason,
                             "text": text,
                             "recent": recent,
                             "model": { "id": model_now.1, "providerID": model_now.0 },
                         }),
                         &session,
                     );
+                    store.ante.end_compaction();
                 } else if looks_like_retry(&notice) {
                     let prior = store.ante.execution(&session);
                     store.ante.set_execution(
@@ -4769,14 +4809,16 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             }
             // Ante compacts for real; mirror it as opencode's compaction events.
             Evt::CompactStart => {
+                let reason = store.ante.begin_compaction();
                 let recent = store.ante.last_user.lock().map(|s| s.clone()).unwrap_or_default();
                 store.publish_durable(
                     "session.compaction.started",
-                    json!({ "sessionID": session, "reason": "manual", "recent": recent }),
+                    json!({ "sessionID": session, "reason": reason, "recent": recent }),
                     &session,
                 );
             }
             Evt::CompactEnd { summary } => {
+                let reason = store.ante.end_compaction();
                 let recent = store.ante.last_user.lock().map(|s| s.clone()).unwrap_or_default();
                 let model_now = store
                     .ante
@@ -4790,7 +4832,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         "session.compaction.ended",
                         json!({
                             "sessionID": session,
-                            "reason": "manual",
+                            "reason": reason,
                             "text": text,
                             "recent": recent,
                             "model": { "id": model_now.1, "providerID": model_now.0 },
@@ -4801,7 +4843,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                         "session.compaction.failed",
                         json!({
                             "sessionID": session,
-                            "reason": "manual",
+                            "reason": reason,
                             "recent": recent,
                             "error": { "type": "compaction_failed", "message": "Ante did not produce a summary" },
                         }),
@@ -5299,9 +5341,20 @@ async fn session_compact(
             "Switch to this session before compacting".to_string(),
         ));
     }
+    // Ante's compaction events carry no reason, so remember that this one came
+    // from a client. The pump consumes it when `CompactStart` (or the no-op
+    // notice) lands and labels the row `manual`.
+    store
+        .ante
+        .compact_requested
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     if let Some(ops) = store.ante.ops.lock().await.clone() {
         let op = Op::Compact { instructions: None };
         if let Err(err) = ops.send(ante_sdk::protocol::op_msg(op)).await {
+            store
+                .ante
+                .compact_requested
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             eprintln!("compact: send failed: {err}");
             return Err((
                 axum::http::StatusCode::BAD_GATEWAY,
@@ -5309,6 +5362,10 @@ async fn session_compact(
             ));
         }
     } else {
+        store
+            .ante
+            .compact_requested
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         eprintln!("compact: not connected; request dropped");
         return Err((
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -6637,8 +6694,111 @@ fn safe_id(id: &str) -> bool {
 /// each client can pick independently.
 const CLIENT_ID_FILE: &str = "client_id.txt";
 
+/// The durable alias index: client id → Ante archive id, one plain JSON object
+/// under `sessions/`. It is written at `SessionStart`, before Ante has created
+/// the archive directory, so it does not depend on the sidecar's timing. It is
+/// also the file to edit by hand when a mapping has to be repaired.
+const CLIENT_INDEX_FILE: &str = "client_ids.json";
+
+/// Serializes the read-modify-write of the index across runtimes. The sidecar
+/// writes are per-directory and need no lock.
+static CLIENT_INDEX_LOCK: Mutex<()> = Mutex::new(());
+
 fn client_id_file(archive: &str) -> std::path::PathBuf {
     ante_home().join("sessions").join(archive).join(CLIENT_ID_FILE)
+}
+
+fn client_index_file() -> std::path::PathBuf {
+    ante_home().join("sessions").join(CLIENT_INDEX_FILE)
+}
+
+/// The index as stored. A missing file is empty; a corrupt one is treated as
+/// empty rather than overwritten, so a hand-edit with a typo cannot silently
+/// erase every other pair. The sidecars still answer in that case.
+fn read_client_index() -> std::collections::BTreeMap<String, String> {
+    let Ok(raw) = std::fs::read(client_index_file()) else {
+        return std::collections::BTreeMap::new();
+    };
+    serde_json::from_slice(&raw).unwrap_or_default()
+}
+
+fn write_client_index_file(map: &std::collections::BTreeMap<String, String>) {
+    let path = client_index_file();
+    // A hand-edited file with a typo must survive: overwriting it would erase
+    // every other pair while the user is trying to repair one.
+    if let Ok(existing) = std::fs::read(&path)
+        && serde_json::from_slice::<std::collections::BTreeMap<String, String>>(&existing).is_err()
+    {
+        log_line(&format!(
+            "session: {CLIENT_INDEX_FILE} 解析失败，保留原文件等手工修复"
+        ));
+        return;
+    }
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(parent);
+    let tmp = parent.join(format!(".{CLIENT_INDEX_FILE}.{}.tmp", std::process::id()));
+    let Ok(raw) = serde_json::to_vec_pretty(map) else {
+        return;
+    };
+    if std::fs::write(&tmp, raw).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        if let Err(err) = std::fs::rename(&tmp, &path) {
+            log_line(&format!("session: 写入 {CLIENT_INDEX_FILE} 失败：{err}"));
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// Record the pair in the durable index. Unlike the sidecar this needs no
+/// archive directory, so it lands while the session is first announced. One
+/// public id names one archive; a stale entry whose archive is gone is pruned
+/// so a deleted session does not block the id forever.
+fn write_client_index(archive: &str, client: &str) {
+    if !safe_id(archive) || !safe_id(client) || client == archive || stored_session(client) {
+        return;
+    }
+    let _guard = CLIENT_INDEX_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut map = read_client_index();
+    // Do not prune entries whose archive directory is missing: Ante creates
+    // it after SessionStart, and another session starting in that window used
+    // to delete the first one's pair.
+    if let Some(owner) = map.get(client) {
+        if owner == archive {
+            return;
+        }
+        log_line(&format!(
+            "session: 公开 id {client} 已属于另一条会话，忽略 {archive}"
+        ));
+        return;
+    }
+    if let Some((existing, _)) = map.iter().find(|(_, owner)| owner.as_str() == archive) {
+        if existing != client {
+            log_line(&format!(
+                "session: {archive} 已有公开 id {existing}，忽略新的 {client}"
+            ));
+            return;
+        }
+        return;
+    }
+    map.insert(client.to_string(), archive.to_string());
+    write_client_index_file(&map);
+}
+
+/// Drop the archive's entry when the session itself is deleted.
+fn remove_client_index(archive: &str) {
+    let _guard = CLIENT_INDEX_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut map = read_client_index();
+    let before = map.len();
+    map.retain(|_, owner| owner != archive);
+    if map.len() != before {
+        write_client_index_file(&map);
+    }
 }
 
 fn read_client_id(archive: &str) -> Option<String> {
@@ -6652,7 +6812,22 @@ fn read_client_id(archive: &str) -> Option<String> {
 /// The id the session list and the clients should use. The archive name is the
 /// fallback for sessions created directly by Ante, which have no client id.
 fn public_id_for(archive: &str) -> String {
-    read_client_id(archive).unwrap_or_else(|| archive.to_string())
+    if let Some(client) = read_client_id(archive) {
+        return client;
+    }
+    let client = read_client_index().into_iter().find_map(|(client, owner)| {
+        (owner == archive && safe_id(&client) && !stored_session(&client)).then_some(client)
+    });
+    match client {
+        Some(client) => {
+            // The archive directory exists now (the list only sees real
+            // directories), so put the sidecar next to it as well. The index is
+            // what survives the window before Ante creates the directory.
+            write_client_id(archive, &client);
+            client
+        }
+        None => archive.to_string(),
+    }
 }
 
 /// Persist the client id → archive pair atomically. First writer wins: if the
@@ -6697,11 +6872,16 @@ fn write_client_id(archive: &str, client: &str) {
 }
 
 /// Resolve any spelling of a session to the archive directory on disk. The
-/// sidecar is the durable half of the alias map; the runtime's in-memory map
-/// covers a session that started before the sidecar was written.
+/// index and the sidecars are the durable halves of the alias map; the runtime's
+/// in-memory map covers a session that started before either was written.
 fn archive_for_id(id: &str) -> Option<String> {
     if stored_session(id) {
         return Some(id.to_string());
+    }
+    if let Some(archive) = read_client_index().get(id).cloned()
+        && stored_session(&archive)
+    {
+        return Some(archive);
     }
     let entries = std::fs::read_dir(ante_home().join("sessions")).ok()?;
     entries.flatten().find_map(|entry| {
@@ -6721,6 +6901,25 @@ fn hydrate_aliases(store: &Store) {
         let Some(client) = read_client_id(&archive) else {
             continue;
         };
+        if let Ok(mut archives) = store.ante.archives.lock() {
+            archives.insert(client.clone(), archive.clone());
+        }
+        if let Ok(mut aliases) = store.runtime_aliases.lock() {
+            aliases.insert(client.clone(), client.clone());
+            aliases.insert(archive, client);
+        }
+    }
+    // The index covers sessions whose archive directory did not exist when the
+    // sidecar would have been written — the normal case for a fresh session.
+    for (client, archive) in read_client_index() {
+        if !safe_id(&client)
+            || !safe_id(&archive)
+            || client == archive
+            || stored_session(&client)
+            || !stored_session(&archive)
+        {
+            continue;
+        }
         if let Ok(mut archives) = store.ante.archives.lock() {
             archives.insert(client.clone(), archive.clone());
         }
@@ -6914,6 +7113,9 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
         )
             .into_response();
     }
+    // The index outlives the directory; a stale pair would let a later lookup
+    // resolve the deleted id to an archive that is no longer there.
+    remove_client_index(&archive);
     if let Ok(mut sessions) = store.sessions.lock() {
         sessions.retain(|session| session["id"] != id.as_str() && session["id"] != archive.as_str());
     }
@@ -10211,12 +10413,25 @@ mod tests {
     /// a row of its own. Those rows are a different concern, so they are filtered
     /// out -- these tests are about the turn.
     fn run_pump(events: Vec<ante_sdk::protocol::Evt>) -> Vec<Value> {
+        run_pump_with(events, false)
+    }
+
+    /// Drive the pump with a scripted event stream; `manual` seeds the
+    /// `/compact` request the HTTP route would have set, so the row can be
+    /// labelled the way that path is.
+    fn run_pump_with(events: Vec<ante_sdk::protocol::Evt>, manual: bool) -> Vec<Value> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async move {
             let store = Store::new();
             // The pump addresses every event by the session the connection is
             // driving; without one it drops them all.
             *store.ante.active.lock().unwrap() = Some("ses_test".to_string());
+            if manual {
+                store
+                    .ante
+                    .compact_requested
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             let mut feed = store.events.subscribe();
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             for event in events {
@@ -10514,12 +10729,150 @@ mod tests {
             pump.await.expect("pump task");
         });
         let stored = read_client_id(archive);
+        let indexed = read_client_index().get("ses_client_sidecar").cloned();
         match previous {
             Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
             None => unsafe { std::env::remove_var("ANTE_HOME") },
         }
 
         assert_eq!(stored.as_deref(), Some("ses_client_sidecar"));
+        assert_eq!(indexed.as_deref(), Some(archive));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_client_id_is_indexed_before_the_archive_directory_exists() {
+        // The live failure: `SessionStart` arrives before Ante creates
+        // `sessions/<archive>/`, so the sidecar write has nowhere to land. The
+        // index is written at that moment and must already answer both ways.
+        let dir = std::env::temp_dir().join(format!("antex-client-index-early-{}", std::process::id()));
+        let archive = "ses_01M9577KYYWB7B5WY9YBGVTW6E";
+        let client = "ses_client_early";
+        std::fs::create_dir_all(dir.join("sessions")).expect("temp sessions dir");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+
+        write_client_index(archive, client);
+        let indexed = read_client_index().get(client).cloned();
+        let public_before = public_id_for(archive);
+        let resolved_before = archive_for_id(client);
+
+        std::fs::create_dir_all(dir.join("sessions").join(archive)).expect("archive dir");
+        let resolved_after = archive_for_id(client);
+        let public_after = public_id_for(archive);
+        let sidecar = read_client_id(archive);
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert_eq!(indexed.as_deref(), Some(archive));
+        assert_eq!(public_before, client, "the index answers before the directory exists");
+        assert_eq!(resolved_before, None, "nothing to resume until the archive is on disk");
+        assert_eq!(resolved_after.as_deref(), Some(archive));
+        assert_eq!(public_after, client);
+        assert_eq!(sidecar.as_deref(), Some(client), "the list backfills the sidecar");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hand_written_index_resolves_a_client_id_after_a_restart() {
+        // The manual-repair path: the JSON is the source of truth when the
+        // sidecar is missing, and `hydrate_aliases` must load it at startup.
+        let dir = std::env::temp_dir().join(format!("antex-client-index-manual-{}", std::process::id()));
+        let archive = "ses_01M9577KYYWB7B5WY9YBGVTW6F";
+        let client = "ses_client_manual";
+        std::fs::create_dir_all(dir.join("sessions").join(archive)).expect("temp archive dir");
+        std::fs::write(
+            dir.join("sessions").join(CLIENT_INDEX_FILE),
+            format!(r#"{{"{client}":"{archive}"}}"#),
+        )
+        .expect("hand-written index");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+
+        let resolved = archive_for_id(client);
+        let public = public_id_for(archive);
+        let store = Store::new();
+        hydrate_aliases(&store);
+        let hydrated = store.ante.archive_of(client);
+        let canonical = store.canonical_session(archive);
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert_eq!(resolved.as_deref(), Some(archive));
+        assert_eq!(public, client);
+        assert_eq!(hydrated.as_deref(), Some(archive));
+        assert_eq!(canonical, client, "both spellings share one runtime key");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_session_does_not_prune_a_pending_index_entry() {
+        // Ante creates the archive directory after SessionStart, so a second
+        // session can start while the first pair is still pending. Writing the
+        // second must not treat the first as stale.
+        let dir = std::env::temp_dir().join(format!("antex-client-index-pending-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sessions")).expect("temp sessions dir");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+
+        let archive_a = "ses_archive_pending_a";
+        let archive_b = "ses_archive_pending_b";
+        write_client_index(archive_a, "ses_client_pending_a");
+        write_client_index(archive_b, "ses_client_pending_b");
+        let map = read_client_index();
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert_eq!(
+            map.get("ses_client_pending_a").map(String::as_str),
+            Some(archive_a)
+        );
+        assert_eq!(
+            map.get("ses_client_pending_b").map(String::as_str),
+            Some(archive_b)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrupt_index_is_left_for_manual_repair() {
+        let dir = std::env::temp_dir().join(format!("antex-client-index-corrupt-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sessions")).expect("temp sessions dir");
+        let raw = "{ this is not json";
+        std::fs::write(dir.join("sessions").join(CLIENT_INDEX_FILE), raw).expect("corrupt index");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+
+        write_client_index("ses_archive_corrupt", "ses_client_corrupt");
+        let after = std::fs::read_to_string(client_index_file()).expect("index still there");
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert_eq!(after, raw, "a typo must not erase the other pairs");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10947,17 +11300,59 @@ mod tests {
         // Ante 0.4.1 sends the no-op path as one Info notice with neither an
         // id nor a kind; the old InfoBlock pair is gone, so the headline is
         // the only discriminator. The row still has to be opened and closed.
-        let seen = run_pump(vec![ante_sdk::protocol::Evt::Info(
-            "Context is already within budget; nothing to compact.".into(),
-        )]);
+        let seen = run_pump_with(
+            vec![ante_sdk::protocol::Evt::Info(
+                "Context is already within budget; nothing to compact.".into(),
+            )],
+            true,
+        );
         let started = step_events(&seen, "session.compaction.started");
         let ended = step_events(&seen, "session.compaction.ended");
         assert_eq!(started.len(), 1);
         assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0]["data"]["reason"], json!("manual"));
         assert_eq!(
             ended[0]["data"]["text"],
             json!("Context is already within budget; nothing to compact.")
         );
+    }
+
+    #[test]
+    fn an_auto_compaction_is_labelled_auto() {
+        // Ante starts this one itself; no client `/compact` came first.
+        let seen = run_pump(vec![
+            ante_sdk::protocol::Evt::CompactStart,
+            ante_sdk::protocol::Evt::CompactEnd { summary: Some("summary".into()) },
+        ]);
+        let started = step_events(&seen, "session.compaction.started");
+        let ended = step_events(&seen, "session.compaction.ended");
+        assert_eq!(started.len(), 1);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(started[0]["data"]["reason"], json!("auto"));
+        assert_eq!(ended[0]["data"]["reason"], json!("auto"));
+    }
+
+    #[test]
+    fn a_requested_compaction_is_labelled_manual_only_once() {
+        // One `/compact` request labels one row; a later auto compaction is
+        // not allowed to inherit it.
+        let seen = run_pump_with(
+            vec![
+                ante_sdk::protocol::Evt::CompactStart,
+                ante_sdk::protocol::Evt::CompactEnd { summary: Some("first".into()) },
+                ante_sdk::protocol::Evt::CompactStart,
+                ante_sdk::protocol::Evt::CompactEnd { summary: Some("second".into()) },
+            ],
+            true,
+        );
+        let started = step_events(&seen, "session.compaction.started");
+        let ended = step_events(&seen, "session.compaction.ended");
+        assert_eq!(started.len(), 2);
+        assert_eq!(ended.len(), 2);
+        assert_eq!(started[0]["data"]["reason"], json!("manual"));
+        assert_eq!(ended[0]["data"]["reason"], json!("manual"));
+        assert_eq!(started[1]["data"]["reason"], json!("auto"));
+        assert_eq!(ended[1]["data"]["reason"], json!("auto"));
     }
 
     #[test]
