@@ -173,7 +173,7 @@
             </div>
             <div class="board-row" role="row">
               <div class="feature" role="cell"><i aria-hidden="true"></i>Approvals</div>
-              <div class="desc" role="cell">When Ante pauses, the TUI shows <code>Permission required</code>; approving it lets Ante continue.</div>
+              <div class="desc" role="cell">When Ante pauses, the TUI or phone shows <code>Permission required</code>; approving it lets Ante continue.</div>
               <div class="state" role="cell">verified</div>
             </div>
             <div class="board-row" role="row">
@@ -187,8 +187,28 @@
               <div class="state" role="cell">verified</div>
             </div>
             <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Phone notifications</div>
+              <div class="desc" role="cell">Finished turns, approvals, and AskUser questions notify the official app; approval notifications can Allow / Deny, plus Always when a save scope exists.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
               <div class="feature" role="cell"><i aria-hidden="true"></i>Session list and resume</div>
               <div class="desc" role="cell">Reads <code>~/.ante/sessions</code>; opening history replays it from <code>events.jsonl</code>.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Session ids</div>
+              <div class="desc" role="cell">The list, <code>GET /api/session/{id}</code> and push share the client id; the mapping lives in <code>~/.ante/sessions/client_ids.json</code> and can be repaired by hand.</div>
+              <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Auto-compaction</div>
+              <div class="desc" role="cell">Ante compacts at <code>compact_at</code> (90% of context by default); the phone and TUI receive the same Compaction events. Manual <code>/compact</code> uses the same path.</div>
+              <div class="state" role="cell">Ante-driven</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Concurrent sessions</div>
+              <div class="desc" role="cell">Each session has its own Ante runtime; up to 8 by default, idle ones reclaimed after 30 minutes, and a 429 when every runtime is busy.</div>
               <div class="state" role="cell">verified</div>
             </div>
             <div class="board-row" role="row">
@@ -216,7 +236,7 @@
       <div class="wrap section-grid">
         <div class="section-head">
           <h2 id="mobile-title">Sit at the desk. Keep walking with your phone.</h2>
-          <p>The official OpenCode Android app is not another backend: it pairs with the same persistent antex server and drives the same live Ante session. Prompts, streaming output, approvals, AskUser, attachments, and session folders continue on the phone. No antex account, no relay.</p>
+          <p>The official OpenCode Android app is not another backend: it pairs with the same persistent antex server and drives the same live Ante session. Prompts, streaming output, approvals, AskUser, attachments, session folders, and system notifications continue on the phone; approvals can Allow / Deny (plus Always when a save scope exists) straight from the notification. No antex account, no relay.</p>
         </div>
         <div>
           <div class="mobile-shot">
@@ -244,7 +264,7 @@
         </div>
         <div>
           <div class="install-panel">
-            <p class="install-lead"><b>One-line install</b> · latest stable, never a prerelease.</p>
+            <p class="install-lead"><b>One-line install</b> · latest stable, never a prerelease; take a preview from Releases manually.</p>
             <div class="command">
               <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
               <button class="copy" type="button" data-copy aria-live="polite">Copy</button>

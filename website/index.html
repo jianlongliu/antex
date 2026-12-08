@@ -174,7 +174,7 @@
             </div>
             <div class="board-row" role="row">
               <div class="feature" role="cell"><i aria-hidden="true"></i>审批</div>
-              <div class="desc" role="cell">Ante 暂停时 TUI 弹 <code>Permission required</code>，在 TUI 批准后继续执行。</div>
+              <div class="desc" role="cell">Ante 暂停时 TUI 或手机弹 <code>Permission required</code>，批准后继续执行。</div>
               <div class="state" role="cell">已实测</div>
             </div>
             <div class="board-row" role="row">
@@ -188,8 +188,28 @@
               <div class="state" role="cell">已实测</div>
             </div>
             <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>手机通知</div>
+              <div class="desc" role="cell">回合完成、审批、AskUser 通知官方 App；审批通知可直接 Allow / Deny，能保存规则时带 Always。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
               <div class="feature" role="cell"><i aria-hidden="true"></i>会话列表与恢复</div>
               <div class="desc" role="cell">读 <code>~/.ante/sessions</code>；打开历史会话时从 <code>events.jsonl</code> 重放。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>会话 id</div>
+              <div class="desc" role="cell">列表、<code>GET /api/session/{id}</code> 和推送共用客户端 id；映射存在 <code>~/.ante/sessions/client_ids.json</code>，可手工修复。</div>
+              <div class="state" role="cell">已实测</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>自动压缩</div>
+              <div class="desc" role="cell">Ante 按 <code>compact_at</code>（默认 90% 上下文）自动压缩；手机和 TUI 收到同一组 Compaction 事件。手动 <code>/compact</code> 也走这条通道。</div>
+              <div class="state" role="cell">Ante 驱动</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>并发会话</div>
+              <div class="desc" role="cell">每个会话独立 Ante runtime；默认最多 8 个，空闲 30 分钟回收，全忙时新 prompt 返回 429。</div>
               <div class="state" role="cell">已实测</div>
             </div>
             <div class="board-row" role="row">
@@ -217,7 +237,7 @@
       <div class="wrap section-grid">
         <div class="section-head">
           <h2 id="mobile-title">桌面坐下，手机接着走。</h2>
-          <p>官方 OpenCode Android App 不是另一个后端：它扫码接入同一个常驻 antex server，驱动同一条 live Ante 会话。消息、流式输出、工具审批、AskUser、附件和会话目录都在手机上继续；没有 antex 账号，也没有中转。</p>
+          <p>官方 OpenCode Android App 不是另一个后端：它扫码接入同一个常驻 antex server，驱动同一条 live Ante 会话。消息、流式输出、工具审批、AskUser、附件、会话目录和系统通知都在手机上继续；审批可以直接从通知栏 Allow / Deny（能保存规则时还有 Always）。没有 antex 账号，也没有中转。</p>
         </div>
         <div>
           <div class="mobile-shot">
@@ -245,7 +265,7 @@
         </div>
         <div>
           <div class="install-panel">
-            <p class="install-lead"><b>一键安装</b> · 自动取最新正式版；预览版不会被选中。</p>
+            <p class="install-lead"><b>一键安装</b> · 自动取最新正式版；预览版（rc）不会被选中，需要时从 <a href="https://github.com/jianlongliu/antex/releases">Releases</a> 手动取。</p>
             <div class="command">
               <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
               <button class="copy" type="button" data-copy aria-live="polite">复制</button>
