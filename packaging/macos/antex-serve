@@ -1,0 +1,33 @@
+#!/bin/bash
+# antex-serve —— 常驻 antex 42100 服务，供 Cloudflare Tunnel / 手机接入。
+# 由 launchd 的 dev.jianl.antex.plist 拉起。
+set -uo pipefail
+
+export PATH="$HOME/.local/bin:$HOME/.ante/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+env_file="$HOME/.config/ante/gateway.env"
+if [[ -f $env_file ]]; then
+  perm=$(stat -f '%Lp' "$env_file")
+  if [[ $perm == 600 || $perm == 400 ]]; then
+    set -a
+    # 不把 Discord 的 token 带进 antex；其余 provider 凭据照常注入。
+    # macOS 自带的 bash 3.2 对 `source <(...)` 会静默读空，先落到临时文件再 source。
+    creds_tmp=$(mktemp "${TMPDIR:-/tmp}/ante-gateway-env.XXXXXX")
+    grep -vE '^[[:space:]]*DISCORD_BOT_TOKEN=' "$env_file" > "$creds_tmp"
+    # shellcheck disable=SC1090
+    source "$creds_tmp"
+    rc=$?
+    rm -f "$creds_tmp"
+    set +a
+    if [[ $rc -ne 0 ]]; then
+      echo "读取 $env_file 失败（source 返回 $rc）" >&2
+    fi
+  else
+    echo "凭据文件权限是 $perm，必须是 600：chmod 600 $env_file" >&2
+  fi
+fi
+
+# 公网入口由 Cloudflare Access 把门；不开放一次性配对码。
+export ANTEX_PAIRING=0
+
+exec "$HOME/.local/bin/antex" serve 42100
