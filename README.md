@@ -1,24 +1,24 @@
 <div align="center">
 
-# ANTEX = ANTE + OPENTUI
+# ANTEX = ANTE AGENT + OPENTUI + OPENCODE APP
 
-**Ante's agent backend, wearing OpenTUI's interface.**
-**Ante 的智能体后端，穿 OpenTUI 的界面。**
+**Ante's agent backend, wearing OpenTUI's interface — and the official OpenCode Android app on your phone.**
+**Ante 的智能体后端，穿 OpenTUI 的界面，手机上是官方 OpenCode Android App。**
 
-Interface, theme and keybindings come from OpenTUI; every byte of data comes from Ante.
-界面、主题、键位来自 OpenTUI；所有数据来自 Ante。
+Interface, theme and keybindings come from OpenTUI; the phone runs the official OpenCode Android app; every byte of data comes from Ante.
+界面、主题、键位来自 OpenTUI；手机端是官方 OpenCode Android App；所有数据来自 Ante。
 
 [![release](https://img.shields.io/github/v/release/jianlongliu/antex?label=release&color=2f81f7)](https://github.com/jianlongliu/antex/releases)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-Arch%20%7C%20macOS-4b5563)](#installation--安装)
 [![rustc](https://img.shields.io/badge/rustc-1.99.1%20%C2%B7%20edition%202024-dea584)](#dependencies--依赖)
-[![client](https://img.shields.io/badge/opencode-2.2.5-111827)](#dependencies--依赖)
+[![client](https://img.shields.io/badge/opencode-2.4.3-111827)](#dependencies--依赖)
 
-**Web:** [jianlongliu.github.io/antex](https://jianlongliu.github.io/antex/) · [Interface showcase](https://jianlongliu.github.io/antex/showcase.html) · [技术文档](https://jianlongliu.github.io/antex/docs/)
+**Web:** [jianl.dev/antex](https://jianl.dev/antex/) · [GitHub Pages](https://jianlongliu.github.io/antex/) · [Interface showcase](https://jianl.dev/antex/showcase.html) · [技术文档](https://jianl.dev/antex/docs/)
 
 ![antex home screen](docs/home.png)
 
-<sub>Verified 2026-11-14 · opencode 2.3.0 (opentui 0.8.4) · Rust 1.99.1</sub>
+<sub>Verified 2026-12-08 · opencode 2.4.3 · Ante 0.4.3 · Rust 1.99.1</sub>
 
 </div>
 
