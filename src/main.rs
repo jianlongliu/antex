@@ -766,6 +766,78 @@ fn state_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("antex"))
 }
 
+/// Prompts the client submitted but Ante has not read yet. They used to live
+/// only in memory, so a service restart silently dropped a queued message while
+/// the client kept drawing it as pending. The file is private user data.
+fn pending_file() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    if let Ok(path) = std::env::var("ANTEX_PENDING_LEDGER") {
+        if path == "off" {
+            return None;
+        }
+        if !path.is_empty() {
+            return Some(std::path::PathBuf::from(path));
+        }
+    }
+    Some(state_dir().join("pending.json"))
+}
+
+fn load_pending(path: Option<&std::path::Path>) -> HashMap<String, Vec<Value>> {
+    let Some(path) = path else {
+        return HashMap::new();
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return HashMap::new();
+    };
+    let parsed: HashMap<String, Vec<Value>> = serde_json::from_slice(&bytes).unwrap_or_default();
+    // Any turn that was live at the previous shutdown is gone with the old
+    // process. Its accepted-but-unread prompts must come back as queued work,
+    // not as "steer" (which would tell the next pump they were already handed
+    // over).
+    parsed
+        .into_iter()
+        .filter_map(|(session, mut queue)| {
+            queue.retain(|item| {
+                item.get("id").and_then(Value::as_str).is_some()
+                    && item
+                        .get("payload")
+                        .and_then(|payload| payload.get("text"))
+                        .and_then(Value::as_str)
+                        .is_some()
+            });
+            for item in &mut queue {
+                item["delivery"] = json!("queue");
+            }
+            (!queue.is_empty()).then_some((session, queue))
+        })
+        .collect()
+}
+
+fn write_pending(
+    path: &std::path::Path,
+    queues: &HashMap<String, Vec<Value>>,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(queues)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// Ante's catalog is the source of truth for what can actually be run, so the
 /// picker is fed from it: every provider Ante can *reach* (see
 /// [`integrations::connected_providers`]) shows up, instead of the one the shim
@@ -2091,6 +2163,8 @@ struct Store {
     /// withdraw a queued input, so holding them here is also what makes the
     /// queue's delete/steer honest.
     pending: Arc<Mutex<HashMap<String, Vec<Value>>>>,
+    /// Where the hold queue is mirrored so a restart keeps queued prompts.
+    pending_path: Option<std::path::PathBuf>,
     /// Prompts Ante has taken but the model has not read yet, by session.
     /// `Evt::UserInput` only means Ante accepted the text — the fold happens at
     /// the *next* step — so `delivered` waits for that step. The client keeps
@@ -2160,10 +2234,13 @@ struct Store {
 impl Store {
     fn new() -> Self {
         let (events, _) = broadcast::channel(1024);
+        let pending_path = pending_file();
+        let pending = load_pending(pending_path.as_deref());
         Self {
             sessions: Arc::new(Mutex::new(Vec::new())),
             handed: Arc::new(Mutex::new(Vec::new())),
-            pending: Arc::new(Mutex::new(HashMap::new())),
+            pending: Arc::new(Mutex::new(pending)),
+            pending_path,
             acked: Arc::new(Mutex::new(HashMap::new())),
             sent: Arc::new(Mutex::new(HashMap::new())),
             delivered: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -2451,6 +2528,21 @@ async fn runtime_reaper(store: Store) {
 }
 
 impl Store {
+    fn save_pending(&self) {
+        let Some(path) = &self.pending_path else {
+            return;
+        };
+        let snapshot = self
+            .pending
+            .lock()
+            .ok()
+            .map(|queues| queues.clone())
+            .unwrap_or_default();
+        if let Err(err) = write_pending(path, &snapshot) {
+            log_line(&format!("pending: 写入 {} 失败：{err}", path.display()));
+        }
+    }
+
     /// The queued prompt with this inbox id, removed from the queue.
     fn take_queued(&self, session: &str, inbox_id: &str) -> Option<Value> {
         let key = self.canonical_session(session);
@@ -2460,6 +2552,7 @@ impl Store {
         let item = queue.remove(position);
         drop(queues);
         self.forget_sent(inbox_id);
+        self.save_pending();
         Some(item)
     }
 
@@ -2621,6 +2714,7 @@ impl Store {
             queue.append(&mut items);
             queue.sort_by_key(|item| item["time"]["created"].as_i64().unwrap_or(0));
         }
+        self.save_pending();
     }
 
     /// Re-label a held prompt. Steering one does not deliver it — it moves it from
@@ -2633,6 +2727,7 @@ impl Store {
         {
             item["delivery"] = json!(delivery);
         }
+        self.save_pending();
     }
 
     /// Take back every prompt this session holds that was handed to a session
@@ -2655,6 +2750,10 @@ impl Store {
                 back += 1;
             }
         }
+        drop(queues);
+        if back > 0 {
+            self.save_pending();
+        }
         back
     }
 
@@ -2671,7 +2770,10 @@ impl Store {
         item["delivery"] = json!("steer");
         let id = item["id"].as_str()?.to_string();
         let display = item["payload"]["text"].as_str().unwrap_or("").to_string();
-        Some((id.clone(), self.sent_text(&id).unwrap_or(display)))
+        let result = Some((id.clone(), self.sent_text(&id).unwrap_or(display)));
+        drop(queues);
+        self.save_pending();
+        result
     }
 
     /// Ante took this text. Remember which held prompt it was and leave it held:
@@ -2697,6 +2799,7 @@ impl Store {
             queue.remove(position);
             id
         };
+        self.save_pending();
         if let Ok(mut acked) = self.acked.lock() {
             acked
                 .entry(self.canonical_session(session))
@@ -2775,6 +2878,9 @@ impl Store {
             if let Some(id) = item["id"].as_str() {
                 self.forget_sent(id);
             }
+        }
+        if !steers.is_empty() {
+            self.save_pending();
         }
         steers
     }
@@ -5301,8 +5407,8 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                 // not publish `delivered` here: the client moves the prompt to
                 // the end on that event, which puts it below the reply it just
                 // received. Requeue it as the next turn instead.
-                let _ = store.take_acked(&session);
-                let requeued = requeue_unread_steers(&store, &session);
+                let acked = store.take_acked(&session);
+                let requeued = requeue_unread_steers(&store, &session, acked);
                 if requeued > 0 {
                     log_line(&format!(
                         "ante: 回合结束时 {requeued} 条未送达消息重新排队"
@@ -7639,6 +7745,7 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
         .pending
         .lock()
         .map(|mut queues| queues.remove(&store.canonical_session(&id)));
+    store.save_pending();
     if let Ok(mut archives) = store.ante.archives.lock() {
         archives.retain(|client, name| client != &id && name != &archive);
     }
@@ -9204,12 +9311,35 @@ async fn flush_after_turn(store: &Store, finished: &str) {
 /// next turn's first step publishes `delivered` before `step.started`, which is
 /// the order the transcript needs. Prompts already delivered at a step are
 /// dropped from the hold queue.
-fn requeue_unread_steers(store: &Store, session: &str) -> usize {
+fn requeue_unread_steers(store: &Store, session: &str, acked: Vec<String>) -> usize {
     let mut unread = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // `ack_text` removes an accepted prompt from the hold queue and only keeps
+    // its id in `acked`; the delivery ledger is the surviving copy of its item.
+    for id in acked {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if store.claim_delivered(&id) {
+            continue;
+        }
+        match store.delivery(session, &id) {
+            Some(mut item) => {
+                item["delivery"] = json!("queue");
+                unread.push(item);
+            }
+            None => log_line(&format!(
+                "ante: 回合结束时 {id} 已收下但没有回执，无法重新排队"
+            )),
+        }
+    }
     for mut item in store.take_steers(session) {
         let Some(id) = item["id"].as_str().map(str::to_string) else {
             continue;
         };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
         if store.claim_delivered(&id) {
             continue;
         }
@@ -9627,6 +9757,7 @@ async fn session_prompt(
             .or_default()
             .push(item.clone());
     }
+    store.save_pending();
     store.remember_sent(&user_id, &staged);
     store.remember_handed(&id, &user_id, &staged);
     store.remember_delivery(&id, &user_id, item.clone());
@@ -11288,6 +11419,26 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_prompt_survives_a_reload_as_queued_work() {
+        let dir = std::env::temp_dir().join(format!("antex-pending-{}", std::process::id()));
+        let path = dir.join("pending.json");
+        let mut queues = HashMap::new();
+        queues.insert(
+            "ses_a".to_string(),
+            vec![json!({
+                "id": "msg_queued", "sessionID": "ses_a", "delivery": "steer",
+                "time": { "created": 1 }, "payload": { "text": "queued text" },
+            })],
+        );
+        write_pending(&path, &queues).expect("write pending");
+        let loaded = load_pending(Some(&path));
+        assert_eq!(loaded["ses_a"][0]["id"], json!("msg_queued"));
+        assert_eq!(loaded["ses_a"][0]["delivery"], json!("queue"));
+        assert_eq!(loaded["ses_a"][0]["payload"]["text"], json!("queued text"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn turn_end_requeues_unread_steers_instead_of_delivering_them() {
         let store = Store::new();
         {
@@ -11302,21 +11453,36 @@ mod tests {
                     }),
                     json!({
                         "id": "msg_new", "sessionID": "ses_a", "delivery": "steer",
-                        "time": { "created": 2 }, "payload": { "text": "new" },
+                        "time": { "created": 3 }, "payload": { "text": "new" },
                     }),
                     json!({
                         "id": "msg_later", "sessionID": "ses_a", "delivery": "queue",
-                        "time": { "created": 3 }, "payload": { "text": "later" },
+                        "time": { "created": 4 }, "payload": { "text": "later" },
                     }),
                 ]);
         }
+        store.remember_delivery(
+            "ses_a",
+            "msg_acked",
+            json!({
+                "id": "msg_acked", "sessionID": "ses_a", "delivery": "steer",
+                "time": { "created": 2 }, "payload": { "text": "acked" },
+            }),
+        );
         store.mark_delivered("msg_done");
-        assert_eq!(requeue_unread_steers(&store, "ses_a"), 1);
+        assert_eq!(
+            requeue_unread_steers(
+                &store,
+                "ses_a",
+                vec!["msg_done".to_string(), "msg_acked".to_string()],
+            ),
+            2
+        );
         let queued = store.queued("ses_a");
-        assert_eq!(queued.len(), 2);
-        assert_eq!(queued[0]["id"], json!("msg_new"));
-        assert_eq!(queued[0]["delivery"], json!("queue"));
-        assert_eq!(queued[1]["id"], json!("msg_later"));
+        assert_eq!(queued.len(), 3);
+        assert_eq!(queued[0]["id"], json!("msg_acked"));
+        assert_eq!(queued[1]["id"], json!("msg_new"));
+        assert_eq!(queued[2]["id"], json!("msg_later"));
         assert!(
             queued.iter().all(|item| item["id"] != json!("msg_done")),
             "a steer delivered at a step must not be requeued"
