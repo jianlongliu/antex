@@ -3252,6 +3252,8 @@ fn disk_skills() -> Vec<Value> {
 /// stdout — they would scribble over the interface. `None` (serve mode) keeps
 /// them on stdout, which is what a server-only run wants.
 static LOG_FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+/// Rotate the one-command log once it reaches this size. One old file is kept.
+const LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Report something about the shim itself. One-command mode hands the terminal
 /// to the TUI, so a bare `eprintln!` there is scribbled over (and `pkill`-style
@@ -3262,6 +3264,9 @@ fn log_line(line: &str) {
     use std::io::Write as _;
     match LOG_FILE.get().and_then(|slot| slot.as_ref()) {
         Some(path) => {
+            if std::fs::metadata(path).is_ok_and(|meta| meta.len() > LOG_MAX_BYTES) {
+                let _ = std::fs::rename(path, path.with_extension("log.1"));
+            }
             if let Ok(mut file) =
                 std::fs::OpenOptions::new().create(true).append(true).open(path)
             {
@@ -6503,6 +6508,58 @@ fn upload_path_allowed(path: &std::path::Path) -> bool {
     !has_parent_component && path.starts_with(&root)
 }
 
+/// Create the upload parent one component at a time, refusing to follow a
+/// symlink. `upload_path_allowed` is the lexical half; this is the filesystem
+/// half, so a symlink planted inside `uploads` cannot redirect the write.
+fn create_upload_parent(
+    parent: &std::path::Path,
+    root: &std::path::Path,
+) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "upload root is not a real directory",
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(root)?;
+        }
+        Err(err) => return Err(err),
+    }
+    let relative = parent.strip_prefix(root).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "upload path is outside the upload root",
+        )
+    })?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "symlink in upload path",
+                ));
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "upload path component is not a directory",
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&current)?;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
 /// `POST /api/experimental/fs/write?path=…` — mobile attachments.
 ///
 /// The Android composer streams a picked file here before sending the prompt,
@@ -6534,14 +6591,27 @@ async fn fs_write(
     let bytes = body.to_vec();
     let write_path = path.clone();
     let written = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        if let Some(parent) = write_path.parent() {
-            std::fs::create_dir_all(parent)?;
+        let root = std::env::temp_dir().join("uploads");
+        let parent = write_path.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "upload path has no parent")
+        })?;
+        create_upload_parent(parent, &root)?;
+        if let Ok(meta) = std::fs::symlink_metadata(&write_path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "upload target is a symlink",
+            ));
         }
         std::fs::write(&write_path, &bytes)
     })
     .await;
     match written {
         Ok(Ok(())) => Json(json!({ "data": { "path": path.to_string_lossy() } })).into_response(),
+        Ok(Err(err)) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            bad_request(format!("refusing upload: {err}"))
+        }
         Ok(Err(err)) => {
             log_line(&format!("fs/write: {} 写入失败：{err}", path.display()));
             (StatusCode::INTERNAL_SERVER_ERROR, "upload could not be written\n").into_response()
@@ -9506,26 +9576,43 @@ async fn events(
     // A lagged broadcast receiver has already lost events. End this SSE rather
     // than pretending the stream is still complete: the client reconnects with
     // its last id and replays from the ring, or performs its REST snapshot when
-    // the gap is older than the ring. `filter_map` used to swallow the lag and
-    // leave the client drawing stale state forever.
+    // the gap is older than the ring. A missing index entry means the ring
+    // evicted the event while it was still in the broadcast queue; that is the
+    // same gap and must end the stream, not silently drop the frame.
     let live = tokio_stream::StreamExt::filter_map(
-        tokio_stream::StreamExt::map_while(
-            tokio_stream::wrappers::BroadcastStream::new(rx),
-            |item| item.ok(),
+        futures::stream::StreamExt::scan(
+            tokio_stream::StreamExt::map_while(
+                tokio_stream::wrappers::BroadcastStream::new(rx),
+                |item| item.ok(),
+            ),
+            cursor,
+            move |cursor, event| futures::future::ready(live_frame(&event, cursor, &index)),
         ),
-        move |event| {
-            let seq = index
-                .lock()
-                .ok()
-                .and_then(|index| event["id"].as_str().and_then(|id| index.get(id).copied()))?;
-            if seq <= cursor {
-                return None;
-            }
-            cursor = seq;
-            Some(Ok(frame(&event, seq)))
-        },
+        |item| item,
     );
     Sse::new(first.chain(replay).chain(live)).keep_alive(KeepAlive::default())
+}
+
+/// One live frame, or a reason to skip/end the stream:
+/// `None` ends it (the index no longer has the id), `Some(None)` skips an
+/// already-seen frame, `Some(Some(frame))` emits it.
+fn live_frame(
+    event: &Value,
+    cursor: &mut u64,
+    index: &std::sync::Mutex<HashMap<String, u64>>,
+) -> Option<Option<Result<Event, Infallible>>> {
+    let seq = index
+        .lock()
+        .ok()
+        .and_then(|index| event["id"].as_str().and_then(|id| index.get(id).copied()));
+    let Some(seq) = seq else {
+        return None;
+    };
+    if seq <= *cursor {
+        return Some(None);
+    }
+    *cursor = seq;
+    Some(Some(Ok(frame(event, seq))))
 }
 
 /// The sequence restarts at 1 with every process, so a `Last-Event-ID` above
@@ -12826,6 +12913,30 @@ mod tests {
         assert!(!upload_path_allowed(std::path::Path::new("/etc/passwd")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn uploads_refuse_a_symlink_escape() {
+        let root = std::env::temp_dir().join("uploads");
+        let inside = root.join(format!("antex-test-{}", std::process::id()));
+        let outside = std::env::temp_dir().join(format!("antex-upload-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&inside).expect("inside");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::os::unix::fs::symlink(&outside, inside.join("link")).expect("symlink");
+
+        let target = inside.join("link").join("file.txt");
+        assert!(upload_path_allowed(&target), "the lexical check still passes");
+        assert!(
+            create_upload_parent(target.parent().unwrap(), &root).is_err(),
+            "the filesystem check must refuse the symlink"
+        );
+        assert!(
+            create_upload_parent(inside.join("nested").as_path(), &root).is_ok(),
+            "ordinary upload directories still work"
+        );
+        let _ = std::fs::remove_dir_all(&inside);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
     #[test]
     fn location_echoes_the_directory_the_client_asks_about() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -13073,6 +13184,24 @@ mod tests {
         let found = fs_find_scan(&dir, "hit", 2);
         assert_eq!(found.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// If the ring evicted an event while it was still queued for broadcast,
+    /// the live stream must end rather than silently skip the frame.
+    #[test]
+    fn a_missing_index_entry_ends_the_live_stream() {
+        let index = std::sync::Mutex::new(HashMap::new());
+        let event = json!({ "id": "evt_1", "type": "test" });
+        let mut cursor = 0;
+        assert!(live_frame(&event, &mut cursor, &index).is_none());
+
+        index.lock().unwrap().insert("evt_1".to_string(), 5);
+        assert!(matches!(
+            live_frame(&event, &mut cursor, &index),
+            Some(Some(Ok(_)))
+        ));
+        assert_eq!(cursor, 5);
+        assert!(matches!(live_frame(&event, &mut cursor, &index), Some(None)));
     }
 
     #[test]
