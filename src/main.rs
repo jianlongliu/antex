@@ -2495,16 +2495,46 @@ impl Store {
     /// the runtime alias map joins the two spellings.
     fn handed_for(&self, session: &str) -> Vec<(String, String)> {
         let canonical = self.canonical_session(session);
-        self.handed
+        let mut handed = self
+            .handed
             .lock()
             .map(|handed| {
                 handed
                     .iter()
                     .filter(|(_, _, owner)| owner == &canonical || owner == session)
                     .map(|(staged, id, _)| (staged.clone(), id.clone()))
-                    .collect()
+                    .collect::<Vec<_>>()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // The in-memory list dies with the process; the delivery ledger does
+        // not. A reconnect after a restart replays the Ante log with the log's
+        // own ids unless we bring the client ids back, and the client then
+        // keeps its optimistic row at the bottom as a second, unanswered copy.
+        // The ledger keys are `<canonical session>\0<client message id>`.
+        let mut seen: std::collections::HashSet<String> =
+            handed.iter().map(|(_, id)| id.clone()).collect();
+        if let Ok(ledger) = self.deliveries.lock() {
+            let prefix = format!("{canonical}\0");
+            for (key, entry) in &ledger.entries {
+                let Some(id) = key.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if seen.contains(id) {
+                    continue;
+                }
+                let Some(text) = entry
+                    .item
+                    .get("payload")
+                    .and_then(|payload| payload.get("text"))
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                handed.push((text.to_string(), id.to_string()));
+                seen.insert(id.to_string());
+            }
+        }
+        handed
     }
 
 
@@ -11785,6 +11815,29 @@ mod tests {
         store.remember_handed("ses_b", "msg_b", "same text");
         assert_eq!(store.handed_for("ses_a"), vec![("same text".to_string(), "msg_a".to_string())]);
         assert_eq!(store.handed_for("ses_b"), vec![("same text".to_string(), "msg_b".to_string())]);
+    }
+
+    #[test]
+    fn a_persisted_delivery_receipt_keeps_the_client_id_after_a_restart() {
+        // The in-memory `handed` map is empty after a restart; the receipt is
+        // what still ties Ante's recorded UserInput back to the id the client
+        // is holding. Without this fallback the transcript grows a second copy
+        // under a log-derived id and the optimistic row sinks to the bottom.
+        let store = Store::new();
+        store.remember_delivery(
+            "ses_a",
+            "msg_client",
+            json!({
+                "id": "msg_client",
+                "sessionID": "ses_a",
+                "payload": { "text": "hello" },
+            }),
+        );
+        assert_eq!(
+            store.handed_for("ses_a"),
+            vec![("hello".to_string(), "msg_client".to_string())]
+        );
+        assert!(store.handed_for("ses_b").is_empty());
     }
 
     #[test]
