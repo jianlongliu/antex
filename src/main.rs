@@ -6130,6 +6130,40 @@ fn fs_entries(dir: &std::path::Path, limit: usize) -> Vec<Value> {
     entries
 }
 
+/// `read_dir` on a directory owned by a stalled file provider (macOS
+/// Documents/iCloud, a dead network mount) can block in the kernel forever.
+/// One such call used to park a tokio worker; a handful of retries parked every
+/// worker and the whole shim stopped answering. Run each listing on the
+/// blocking pool, and claim the path first: while one listing is still stuck,
+/// retries for that same path answer empty instead of spawning more stuck
+/// threads. The claim is released by the guard when the blocking call returns
+/// (or panics); a call that never returns keeps the path claimed, which is the
+/// point.
+static FS_LIST_INFLIGHT: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+fn fs_list_claim(path: &str) -> bool {
+    let inflight = FS_LIST_INFLIGHT.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let mut inflight = inflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    inflight.insert(path.to_string())
+}
+
+struct FsListClaim(String);
+
+impl Drop for FsListClaim {
+    fn drop(&mut self) {
+        let inflight =
+            FS_LIST_INFLIGHT.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        if let Ok(mut inflight) = inflight.lock() {
+            inflight.remove(&self.0);
+        }
+    }
+}
+
+/// A listing that takes longer than this is not going to make the picker feel
+/// responsive even if it does return; answer empty and let the path cool down.
+const FS_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Landing points for panels Ante has nothing to fill: the shape still has to
 /// match the schema, or the client validates the response away and the panel
 /// degrades silently instead of showing up empty.
@@ -6488,7 +6522,8 @@ async fn session_revert_commit(State(store): State<Store>, Path(id): Path<String
             "Ante did not answer the rewind in time.".to_string(),
         ),
     }
-}async fn fs_list(
+}
+async fn fs_list(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
     let base = params
@@ -6496,7 +6531,35 @@ async fn session_revert_commit(State(store): State<Store>, Path(id): Path<String
         .filter(|value| !value.is_empty())
         .cloned()
         .unwrap_or_else(|| default_directory().to_string());
-    let listing = fs_entries(std::path::Path::new(&base), 500);
+    // The picker retries the same directory while it is open. If the first read
+    // is stuck in `read_dir`, do not stack more blocked threads behind it.
+    if !fs_list_claim(&base) {
+        return Json(json!({ "location": location_for(&base), "data": [] }));
+    }
+    let root = base.clone();
+    let claim = FsListClaim(base.clone());
+    let listing = tokio::time::timeout(
+        FS_LIST_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            let _claim = claim;
+            fs_entries(std::path::Path::new(&root), 500)
+        }),
+    )
+    .await;
+    let listing = match listing {
+        Ok(Ok(entries)) => entries,
+        Ok(Err(err)) => {
+            log_line(&format!("fs/list: {base} 读取任务失败：{err}"));
+            Vec::new()
+        }
+        Err(_) => {
+            log_line(&format!(
+                "fs/list: {base} 在 {}s 内没有返回，先返回空列表",
+                FS_LIST_TIMEOUT.as_secs()
+            ));
+            Vec::new()
+        }
+    };
     Json(json!({ "location": location_for(&base), "data": listing }))
 }
 
