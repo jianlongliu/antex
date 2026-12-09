@@ -2068,7 +2068,7 @@ struct Store {
     /// Monotonic sequence and the ring buffer that lets a reconnecting SSE
     /// client replay what it missed. Shared by every runtime through `clone`.
     event_seq: Arc<std::sync::atomic::AtomicU64>,
-    event_log: Arc<Mutex<std::collections::VecDeque<(u64, Value)>>>,
+    event_log: Arc<Mutex<std::collections::VecDeque<(u64, Value, bool)>>>,
     event_index: Arc<Mutex<HashMap<String, u64>>>,
     /// The mobile push registry. Empty in tests; loaded from `state_dir` in a
     /// real serve.
@@ -2794,10 +2794,17 @@ impl Store {
             if let Ok(mut index) = self.event_index.lock() {
                 index.insert(id.to_string(), seq);
             }
+            // `session.inbox.delivered` is live-only for replay purposes: the
+            // client answers it by moving that prompt to the end of the
+            // transcript. Replaying an old one after a reconnect therefore
+            // drags every already-answered prompt below its answer. The live
+            // frame still goes out; a client that missed it settles from the
+            // transcript REST snapshot.
+            let replayable = name != "session.inbox.delivered";
             if let Ok(mut log) = self.event_log.lock() {
-                log.push_back((seq, event.clone()));
+                log.push_back((seq, event.clone(), replayable));
                 while log.len() > 1024 {
-                    if let Some((_, old)) = log.pop_front()
+                    if let Some((_, old, _)) = log.pop_front()
                         && let Some(old_id) = old["id"].as_str()
                         && let Ok(mut index) = self.event_index.lock()
                     {
@@ -9321,15 +9328,15 @@ async fn events(
     if let Some(last) = last
         && let Ok(log) = store.event_log.lock()
     {
-        if let Some((oldest, _)) = log.front()
+        if let Some((oldest, _, _)) = log.front()
             && last + 1 < *oldest
         {
             log_line(&format!(
                 "sse: Last-Event-ID {last} 已在环形缓冲之外，客户端需要走 REST 快照"
             ));
         }
-        for (seq, event) in log.iter() {
-            if *seq > last {
+        for (seq, event, replayable) in log.iter() {
+            if *replayable && *seq > last {
                 replayed.push((*seq, event.clone()));
             }
         }
@@ -12834,7 +12841,27 @@ mod tests {
         let log = store.event_log.lock().unwrap();
         assert_eq!(log.len(), 2);
         assert!(log[0].0 < log[1].0);
+        assert!(log[0].2 && log[1].2);
         assert_eq!(store.event_index.lock().unwrap().len(), 2);
+    }
+
+    /// The client moves a prompt to the transcript's end when it sees
+    /// `session.inbox.delivered`. Replaying an old one after a reconnect would
+    /// pull every already-answered prompt below its answer, so it must stay out
+    /// of the SSE ring; live delivery is unaffected.
+    #[test]
+    fn a_delivered_event_is_not_replayed_after_a_reconnect() {
+        let store = Store::new();
+        store.publish_durable(
+            "session.inbox.delivered",
+            json!({ "inboxID": "msg_a", "sessionID": "ses_a" }),
+            "ses_a",
+        );
+        store.publish("test.after", json!({ "n": 1 }));
+        let log = store.event_log.lock().unwrap();
+        assert_eq!(log.len(), 2);
+        assert!(!log[0].2, "delivered must not enter the replay ring");
+        assert!(log[1].2, "ordinary events still replay");
     }
 
     #[test]
