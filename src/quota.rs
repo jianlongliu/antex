@@ -443,13 +443,17 @@ fn subscription_state(body: &Value) -> Subscription {
 /// provider (5 minutes on success) — a few tens of milliseconds, amortised.
 async fn chatgpt() -> Result<Quota, String> {
     let bin = crate::ante_executable().ok_or_else(|| "ante not found".to_string())?;
-    let out = tokio::process::Command::new(bin)
-        .env("ANTE_TELEMETRY", "off")
-        .arg("usage")
-        .arg("--json")
-        .output()
-        .await
-        .map_err(|err| format!("ante usage: {err}"))?;
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        tokio::process::Command::new(bin)
+            .env("ANTE_TELEMETRY", "off")
+            .arg("usage")
+            .arg("--json")
+            .output(),
+    )
+    .await
+    .map_err(|_| "ante usage timed out".to_string())?
+    .map_err(|err| format!("ante usage: {err}"))?;
     if !out.status.success() {
         // Ante exits 1 when a selected sign-in is expired or unavailable, and
         // still prints the full report — so read stdout either way.

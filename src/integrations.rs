@@ -81,11 +81,14 @@ struct Provider {
 /// binary is the only thing that prints the merge.
 pub async fn merged_catalog() -> Vec<Value> {
     let bin = crate::ante_executable().unwrap_or_else(|| PathBuf::from("ante"));
-    let Ok(out) = tokio::process::Command::new(bin)
-        .env("ANTE_TELEMETRY", "off")
-        .arg("catalog")
-        .output()
-        .await
+    let Ok(Ok(out)) = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::process::Command::new(bin)
+            .env("ANTE_TELEMETRY", "off")
+            .arg("catalog")
+            .output(),
+    )
+    .await
     else {
         return Vec::new();
     };
@@ -473,13 +476,16 @@ pub async fn credential_delete(Path(id): Path<String>) -> Response {
     });
     if shared { return error(StatusCode::BAD_REQUEST, "credential is shared by other providers; manage it with ante auth rm"); }
     let bin = crate::ante_executable().unwrap_or_else(|| PathBuf::from("ante"));
-    match tokio::process::Command::new(bin)
-        .env("ANTE_TELEMETRY", "off")
-        .args(["auth", "rm", target])
-        .output()
-        .await
+    match tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::process::Command::new(bin)
+            .env("ANTE_TELEMETRY", "off")
+            .args(["auth", "rm", target])
+            .output(),
+    )
+    .await
     {
-        Ok(out) if out.status.success() => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(out)) if out.status.success() => StatusCode::NO_CONTENT.into_response(),
         _ => error(StatusCode::INTERNAL_SERVER_ERROR, "ante auth rm failed"),
     }
 }

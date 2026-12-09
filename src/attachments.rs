@@ -52,11 +52,24 @@ const STAGE_PREFIX: &str = "antex-";
 /// a failed response reaches the client as a bare status code
 /// (`client/src/promise/generated/client.ts`), so it cannot carry a sentence.
 pub fn stage(text: &str, files: &[Value]) -> (String, Vec<Value>, Vec<String>) {
+    stage_with_roots(text, files, &[], true)
+}
+
+/// Stage attachments while keeping `file://` reads inside `roots`. The plain
+/// [`stage`] entry is the unrestricted form used by tests; production callers
+/// pass the session directory and the temp/cache roots, with `allow_any` only
+/// when the operator opted in.
+pub fn stage_with_roots(
+    text: &str,
+    files: &[Value],
+    roots: &[PathBuf],
+    allow_any: bool,
+) -> (String, Vec<Value>, Vec<String>) {
     let mut sent = text.to_string();
     let mut echo = Vec::new();
     let mut dropped = Vec::new();
     for file in files {
-        match stage_one(file) {
+        match stage_one(file, roots, allow_any) {
             Ok(Some((entry, mention))) => {
                 if let Some(mention) = mention {
                     sent.push(' ');
@@ -115,7 +128,11 @@ fn payload(file: &Value) -> Option<(String, String)> {
 
 /// `Ok(None)` is "nothing to do with this one" — a URI we are not meant to
 /// fetch, or a file type Ante has no way to read. `Err` is worth a log line.
-fn stage_one(file: &Value) -> Result<Option<(Value, Option<String>)>, String> {
+fn stage_one(
+    file: &Value,
+    roots: &[PathBuf],
+    allow_any: bool,
+) -> Result<Option<(Value, Option<String>)>, String> {
     let Some((rest, _uri_mime)) = payload(file) else {
         // Not an inline payload: a `file://` URL the client already mentions in
         // the text, which Ante reads on its own.
@@ -130,7 +147,7 @@ fn stage_one(file: &Value) -> Result<Option<(Value, Option<String>)>, String> {
             })
             .and_then(file_path);
         return match path {
-            Some(path) => stage_local(Path::new(&path), name),
+            Some(path) => stage_local(Path::new(&path), name, roots, allow_any),
             None => Ok(None),
         };
     };
@@ -164,7 +181,18 @@ fn stage_one(file: &Value) -> Result<Option<(Value, Option<String>)>, String> {
 
 /// A `file://` attachment: no mention to add, but the client still wants the
 /// body echoed back so the transcript can draw it.
-fn stage_local(path: &Path, name: &str) -> Result<Option<(Value, Option<String>)>, String> {
+fn stage_local(
+    path: &Path,
+    name: &str,
+    roots: &[PathBuf],
+    allow_any: bool,
+) -> Result<Option<(Value, Option<String>)>, String> {
+    if !allow_any && !path_is_under_roots(path, roots) {
+        return Err(format!(
+            "{} is outside the attachment roots",
+            path.display()
+        ));
+    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) if bytes.len() <= MAX_RAW_BYTES => bytes,
         Ok(_) => {
@@ -191,6 +219,46 @@ fn stage_local(path: &Path, name: &str) -> Result<Option<(Value, Option<String>)
         entry(&bytes, &mime, label, Some(uri_of(path)))
     };
     Ok(Some((entry, None)))
+}
+
+/// A `file://` path is readable only when it resolves inside one of `roots`
+/// and does not pass through a known secret-bearing directory. Canonicalizing
+/// both sides makes a symlink inside a root that points outside fail the test.
+fn path_is_under_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    if path
+        .components()
+        .any(|component| is_sensitive_component(component.as_os_str()))
+    {
+        return false;
+    }
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    roots.iter().any(|root| {
+        root.canonicalize()
+            .is_ok_and(|root| path.starts_with(root))
+    })
+}
+
+fn is_sensitive_component(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        ".ssh"
+            | ".aws"
+            | ".gnupg"
+            | ".config"
+            | ".ante"
+            | ".kube"
+            | ".docker"
+            | ".password-store"
+            | ".git-credentials"
+            | ".netrc"
+            | "keychains"
+            | "id_rsa"
+            | "id_ed25519"
+    ) || name == ".env"
+        || name.starts_with(".env.")
 }
 
 /// The attachment object the client expects: `data`/`mime`/`source` are
@@ -742,6 +810,44 @@ mod tests {
         assert_eq!(echo.len(), 1);
         assert_eq!(echo[0]["source"]["type"], "uri");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_file_uri_outside_the_roots_is_dropped() {
+        let root = std::env::temp_dir().join(format!("antex-attach-root-{}", std::process::id()));
+        let outside =
+            std::env::temp_dir().join(format!("antex-attach-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&outside).expect("outside");
+        let inside = root.join("inside.png");
+        let outside_file = outside.join("outside.png");
+        std::fs::write(&inside, png(32, 32)).expect("inside");
+        std::fs::write(&outside_file, png(32, 32)).expect("outside");
+        let files = [
+            json!({ "uri": uri_of(&inside) }),
+            json!({ "uri": uri_of(&outside_file) }),
+        ];
+        let (_, echo, dropped) = stage_with_roots("看图", &files, &[root.clone()], false);
+        assert_eq!(echo.len(), 1, "the in-root file is still attached");
+        assert_eq!(dropped.len(), 1);
+        assert!(dropped[0].contains("outside the attachment roots"), "{:?}", dropped);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_sensitive_path_is_never_an_attachment() {
+        let root = std::env::temp_dir().join(format!("antex-attach-secret-{}", std::process::id()));
+        let secret = root.join(".ssh");
+        std::fs::create_dir_all(&secret).expect("secret dir");
+        let key = secret.join("id_rsa");
+        std::fs::write(&key, png(32, 32)).expect("key");
+        let file = json!({ "uri": uri_of(&key) });
+        let (_, echo, dropped) = stage_with_roots("看图", &[file], &[root.clone()], false);
+        assert!(echo.is_empty());
+        assert_eq!(dropped.len(), 1);
+        assert!(dropped[0].contains("outside the attachment roots"), "{:?}", dropped);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -363,6 +363,14 @@ async fn require_auth(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    if let Some(origin) = req
+        .headers()
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        && !origin_allowed(origin)
+    {
+        return (StatusCode::FORBIDDEN, "origin not allowed\n").into_response();
+    }
     if req.uri().path().starts_with("/auth/connect/") {
         return next.run(req).await;
     }
@@ -617,13 +625,65 @@ fn advertised_urls(headers: &HeaderMap) -> Vec<String> {
     urls
 }
 
-fn origin_is_loopback(origin: &str) -> bool {
+/// The host part of an `Origin`/URL, without scheme, userinfo or port.
+fn origin_host(origin: &str) -> Option<&str> {
     let rest = origin.split("://").nth(1).unwrap_or(origin);
-    let authority = rest.split('/').next().unwrap_or(rest);
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
-        || host.starts_with("127.")
-        || host.starts_with("[::1]")
+    let authority = rest.split('/').next()?;
+    let host = authority.rsplit('@').next()?;
+    if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next()
+    } else {
+        host.split(':').next()
+    }
+}
+
+fn origin_is_loopback(origin: &str) -> bool {
+    origin_host(origin).is_some_and(|host| {
+        host == "localhost"
+            || host == "::1"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    })
+}
+
+/// Browser requests carry an `Origin`. A page on a public site must not be
+/// able to drive a loopback-bound shim (DNS rebinding / CSRF), so only loopback,
+/// private-network, the machine's own hostname, and explicitly allowed origins
+/// pass. Non-browser clients (TUI, phone, curl) send no Origin and are
+/// unaffected.
+fn origin_allowed(origin: &str) -> bool {
+    if origin_is_loopback(origin) {
+        return true;
+    }
+    let Some(host) = origin_host(origin) else {
+        return false;
+    };
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        match address {
+            std::net::IpAddr::V4(v4) => {
+                if v4.is_private() || v4.is_link_local() {
+                    return true;
+                }
+            }
+            std::net::IpAddr::V6(v6) => {
+                if v6.is_unique_local() {
+                    return true;
+                }
+            }
+        }
+    }
+    if host.eq_ignore_ascii_case(&hostname()) {
+        return true;
+    }
+    std::env::var("ANTEX_ALLOWED_ORIGINS").is_ok_and(|allowed| {
+        allowed.split(',').any(|entry| {
+            let entry = entry.trim();
+            !entry.is_empty()
+                && (entry == origin
+                    || origin_host(entry).is_some_and(|allowed| allowed.eq_ignore_ascii_case(host)))
+        })
+    })
 }
 
 /// The official pairing payload: a JSON object so a scanner can carry several
@@ -1486,6 +1546,19 @@ impl Ante {
         self.mcp.lock().map(|slot| slot.clone()).unwrap_or_default()
     }
 
+    /// Keep a finished `!command` output for the client's follow-up read,
+    /// evicting an old one once the history is full.
+    fn remember_shell(&self, shell_id: String, payload: Value) {
+        if let Ok(mut shells) = self.shells.lock() {
+            if shells.len() >= SHELL_HISTORY_LIMIT
+                && let Some(oldest) = shells.keys().next().cloned()
+            {
+                shells.remove(&oldest);
+            }
+            shells.insert(shell_id, payload);
+        }
+    }
+
     /// The archive [`attach_session`] may hand to `ResumeSession`: the one Ante
     /// has, and can open.
     ///
@@ -1887,6 +1960,13 @@ struct RunningModel {
 /// How long the message-id ledger survives a restart. A retry happens within
 /// seconds; a day is a generous ceiling and keeps the file from growing.
 const LEDGER_TTL_MS: i64 = 86_400_000;
+/// How many handed prompt records to keep. A transcript read only needs the
+/// recent prompts to map Ante's log back to the client's message ids; without
+/// a cap this grows for the life of the service.
+const HANDED_LIMIT: usize = 4096;
+/// How many finished `!command` outputs to keep for later shell reads. The
+/// client reads one right after it finishes; older entries only waste memory.
+const SHELL_HISTORY_LIMIT: usize = 256;
 /// A flood of prompts must not turn the ledger into a leak.
 const LEDGER_MAX_ENTRIES: usize = 4_096;
 
@@ -2402,6 +2482,10 @@ impl Store {
     /// long after the prompt stopped being queued.
     fn remember_handed(&self, session: &str, inbox_id: &str, staged: &str) {
         if let Ok(mut handed) = self.handed.lock() {
+            if handed.len() >= HANDED_LIMIT {
+                let drop = handed.len() - HANDED_LIMIT + 1;
+                handed.drain(0..drop);
+            }
             handed.push((staged.to_string(), inbox_id.to_string(), session.to_string()));
         }
     }
@@ -2551,19 +2635,21 @@ impl Store {
         // mention appended — so a staged prompt comes back longer than it went.
         let stripped = attachments::strip_expansion(echoed);
         let id = {
-            let queues = self.pending.lock().ok()?;
-            queues
-                .get(&self.canonical_session(session))?
-                .iter()
-                .find(|item| {
-                    let id = item["id"].as_str().unwrap_or("");
-                    let display = item["payload"]["text"].as_str().unwrap_or("");
-                    let staged = self.sent_text(id);
-                    let sent = staged.as_deref().unwrap_or(display);
-                    sent == echoed || sent == stripped || stripped.starts_with(sent)
-                })?["id"]
-                .as_str()?
-                .to_string()
+            let mut queues = self.pending.lock().ok()?;
+            let queue = queues.get_mut(&self.canonical_session(session))?;
+            let position = queue.iter().position(|item| {
+                let id = item["id"].as_str().unwrap_or("");
+                let display = item["payload"]["text"].as_str().unwrap_or("");
+                let staged = self.sent_text(id);
+                let sent = staged.as_deref().unwrap_or(display);
+                sent == echoed || sent == stripped || stripped.starts_with(sent)
+            })?;
+            // Take the matched entry out: two identical prompts in the queue
+            // would otherwise both resolve to the first one, and the second
+            // would only be acknowledged by the turn-end sweep.
+            let id = queue[position]["id"].as_str()?.to_string();
+            queue.remove(position);
+            id
         };
         if let Ok(mut acked) = self.acked.lock() {
             acked
@@ -5249,9 +5335,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                     let payload = shell_ended(&session, &shell_id, &command, &stdout, &stderr, exit_code);
                     // Held for the request that is still waiting: the answer has
                     // to reach it, because it closes the client's call.
-                    if let Ok(mut shells) = store.ante.shells.lock() {
-                        shells.insert(shell_id.clone(), payload.clone());
-                    }
+                    store.ante.remember_shell(shell_id.clone(), payload.clone());
                     store.publish_durable("session.shell.started", json!({ "sessionID": session, "shell": payload["shell"], "shellID": shell_id }), &session);
                     store.publish_durable("session.shell.ended", payload, &session);
                 }
@@ -6474,30 +6558,52 @@ async fn fs_find(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
     let query = params.get("query").cloned().unwrap_or_default().to_lowercase();
-    let limit: usize = params.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50);
+    let limit: usize = params
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50)
+        .min(500);
     let root = params
         .get("path")
         .filter(|value| !value.is_empty())
         .cloned()
         .unwrap_or_else(|| default_directory().to_string());
+    // Walking a tree is blocking work; keep it off the async worker.
+    let found = tokio::task::spawn_blocking(move || {
+        fs_find_scan(std::path::Path::new(&root), &query, limit)
+    })
+    .await
+    .unwrap_or_default();
+    envelope(json!(found))
+}
+
+/// Depth- and entry-bounded search. The caps are what keep a stray `@` from
+/// walking the whole disk; `fs_find` runs this on the blocking pool.
+fn fs_find_scan(root: &std::path::Path, query: &str, limit: usize) -> Vec<Value> {
+    const MAX_DEPTH: usize = 6;
+    const MAX_VISITED: usize = 50_000;
     let mut found: Vec<Value> = Vec::new();
-    let root = std::path::PathBuf::from(root);
-    let mut queue = std::collections::VecDeque::from([(root, 0usize)]);
+    let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0usize)]);
+    let mut visited = 0usize;
     while let Some((dir, depth)) = queue.pop_front() {
-        if depth > 6 || found.len() >= limit {
+        if depth > MAX_DEPTH || found.len() >= limit || visited >= MAX_VISITED {
             break;
         }
         let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in read.flatten() {
+            visited += 1;
+            if visited >= MAX_VISITED {
+                break;
+            }
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if name == "node_modules" || name == ".git" {
                 continue;
             }
             let is_dir = path.is_dir();
-            if name.to_lowercase().contains(&query) {
+            if name.to_lowercase().contains(query) {
                 found.push(json!({
                     "path": path.to_string_lossy(),
                     "type": if is_dir { "directory" } else { "file" },
@@ -6511,7 +6617,7 @@ async fn fs_find(
             }
         }
     }
-    envelope(json!(found))
+    found
 }
 
 /// Agents, providers and models are not Ante concepts, but the composer needs
@@ -7430,6 +7536,12 @@ async fn session_create(
         .and_then(|value| value.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| uid("ses"));
+    // The mobile client retries a create whose answer was lost with the same
+    // id. Answering from the existing row keeps the list single and avoids a
+    // second `session.created`.
+    if let Some(existing) = store.session(&id) {
+        return Json(json!({ "data": existing }));
+    }
     if let Some(agent) = body
         .as_ref()
         .and_then(|Json(value)| value.get("agent"))
@@ -7518,6 +7630,7 @@ async fn session_create(
         &info_directory,
     );
     if let Ok(mut sessions) = store.sessions.lock() {
+        sessions.retain(|session| session["id"] != id.as_str());
         sessions.push(info.clone());
     }
     store.publish_durable("session.created", json!({ "sessionID": id }), &id);
@@ -9014,12 +9127,18 @@ async fn session_form_reply(
 fn osd_notice(message: &str) {
     const DURATION_MS: &str = "6000";
     let args = ["-m", message, "-d", DURATION_MS];
-    let run = |bin: std::path::PathBuf| {
-        std::process::Command::new(bin)
+    let run = |bin: std::path::PathBuf| -> std::io::Result<()> {
+        let mut child = std::process::Command::new(bin)
             .args(args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn()
+            .spawn()?;
+        // Reap the child; dropping it without waiting leaves a zombie for the
+        // lifetime of this long-running shim.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     };
     if run(std::path::PathBuf::from("omarchy-osd")).is_ok() {
         return;
@@ -9098,7 +9217,32 @@ async fn session_prompt(
     // `@path` appended to the text we hand over. The client keeps its own text;
     // the attachments it draws come from the echo below.
     let attachments_in = body.get("files").and_then(Value::as_array).cloned().unwrap_or_default();
-    let (staged, files, dropped) = attachments::stage(&text, &attachments_in);
+    // A `file://` attachment is a local read the client can trigger; keep it
+    // inside the session's directory and the temp/paste cache unless the
+    // operator explicitly widens the roots. Sensitive directories are denied
+    // by the attachments module even when they sit under a root.
+    let mut roots = vec![std::env::temp_dir()];
+    let session_dir = store.dir_for(id).or_else(|| {
+        let archive = store.ante.archive_of(id).unwrap_or_else(|| id.to_string());
+        session_meta(&archive).and_then(|meta| {
+            meta.get("dir").and_then(Value::as_str).map(str::to_string)
+        })
+    });
+    if let Some(directory) = session_dir {
+        roots.push(std::path::PathBuf::from(directory));
+    }
+    if let Ok(extra) = std::env::var("ANTEX_ATTACHMENT_ROOTS") {
+        roots.extend(
+            extra
+                .split(':')
+                .filter(|root| !root.is_empty())
+                .map(std::path::PathBuf::from),
+        );
+    }
+    let allow_any = std::env::var("ANTEX_ALLOW_ANY_FILE_ATTACHMENT")
+        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+    let (staged, files, dropped) =
+        attachments::stage_with_roots(&text, &attachments_in, &roots, allow_any);
     let (mut text, mut staged) = (text, staged);
     if !dropped.is_empty() {
         // An attachment that could not be staged has no channel of its own: the
@@ -12753,6 +12897,18 @@ mod tests {
         assert!(payload.contains("127.0.0.1"), "{payload}");
     }
 
+    /// A browser on a public site must not be able to drive a loopback shim.
+    #[test]
+    fn only_local_origins_may_drive_the_shim() {
+        assert!(origin_is_loopback("http://localhost:42100"));
+        assert!(origin_is_loopback("http://[::1]:42100"));
+        assert!(origin_allowed("http://127.0.0.1:42100"));
+        assert!(origin_allowed("http://192.168.1.5:42100"));
+        assert!(origin_allowed("http://[fd00::1]:42100"));
+        assert!(!origin_allowed("http://evil.example:42100"));
+        assert!(!origin_allowed("null"));
+    }
+
     #[test]
     fn the_pair_command_defaults_to_the_service_port() {
         let args = parse_args(vec!["pair".to_string()]).unwrap().unwrap();
@@ -12862,6 +13018,61 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert!(!log[0].2, "delivered must not enter the replay ring");
         assert!(log[1].2, "ordinary events still replay");
+    }
+
+    /// Two prompts with the same text must acknowledge one queue entry each;
+    /// matching by text alone used to resolve both to the first one.
+    #[test]
+    fn identical_prompts_are_acknowledged_one_at_a_time() {
+        let store = Store::new();
+        store.pending.lock().unwrap().insert(
+            "ses_a".to_string(),
+            vec![
+                json!({ "id": "msg_1", "delivery": "steer", "payload": { "text": "same" } }),
+                json!({ "id": "msg_2", "delivery": "steer", "payload": { "text": "same" } }),
+            ],
+        );
+        assert_eq!(store.ack_text("ses_a", "same").as_deref(), Some("msg_1"));
+        assert_eq!(store.ack_text("ses_a", "same").as_deref(), Some("msg_2"));
+        assert!(store.pending.lock().unwrap().get("ses_a").unwrap().is_empty());
+    }
+
+    /// The hand-over record is only useful for recent prompts; it must not grow
+    /// with every prompt the service has ever seen.
+    #[test]
+    fn handed_prompts_are_capped() {
+        let store = Store::new();
+        for index in 0..HANDED_LIMIT + 5 {
+            store.remember_handed("ses_a", &format!("msg_{index}"), "text");
+        }
+        let handed = store.handed.lock().unwrap();
+        assert_eq!(handed.len(), HANDED_LIMIT);
+        assert_eq!(handed.first().unwrap().1, "msg_5");
+        assert_eq!(handed.last().unwrap().1, format!("msg_{}", HANDED_LIMIT + 4));
+    }
+
+    /// Finished `!command` outputs are read once; the history must stay bounded.
+    #[test]
+    fn finished_shell_outputs_are_capped() {
+        let store = Store::new();
+        for index in 0..SHELL_HISTORY_LIMIT + 5 {
+            store.ante.remember_shell(format!("sh_{index}"), json!({ "n": index }));
+        }
+        assert_eq!(store.ante.shells.lock().unwrap().len(), SHELL_HISTORY_LIMIT);
+    }
+
+    /// The filesystem walk is capped; a query that matches everything must not
+    /// return more rows than the caller asked for.
+    #[test]
+    fn fs_find_respects_its_limit() {
+        let dir = std::env::temp_dir().join(format!("antex-fs-find-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        for index in 0..3 {
+            std::fs::write(dir.join(format!("hit-{index}.txt")), b"x").expect("file");
+        }
+        let found = fs_find_scan(&dir, "hit", 2);
+        assert_eq!(found.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
