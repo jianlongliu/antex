@@ -207,8 +207,7 @@ fn has_credentials(spec: &Value, keys: &Map<String, Value>, presets: &[String]) 
 /// The provider Ante is configured on stays in either way, so the pair the
 /// composer opens with never disappears.
 pub async fn connected_providers() -> Vec<Value> {
-    let keys = read_api_keys();
-    let presets = stored_presets();
+    let (keys, presets) = stored_credentials_async().await;
     let active = crate::settings().get("provider").and_then(Value::as_str).map(str::to_string);
     merged_catalog()
         .await
@@ -231,8 +230,7 @@ pub async fn connected_providers() -> Vec<Value> {
 /// provider whose key was deleted would be reporting a subscription that is not
 /// there.
 pub async fn credentialed_ids() -> std::collections::HashSet<String> {
-    let keys = read_api_keys();
-    let presets = stored_presets();
+    let (keys, presets) = stored_credentials_async().await;
     merged_catalog()
         .await
         .into_iter()
@@ -286,8 +284,27 @@ fn stored_credentials() -> (Map<String, Value>, Vec<String>) {
     (keys, presets)
 }
 
-fn read_api_keys() -> Map<String, Value> { stored_credentials().0 }
-fn stored_presets() -> Vec<String> { stored_credentials().1 }
+/// `ante auth list` is a blocking child process; run it once per request on the
+/// blocking pool instead of twice on an async worker. A hung `ante` must not
+/// take `/api/model` and the integration pickers down with the rest of the shim.
+async fn stored_credentials_async() -> (Map<String, Value>, Vec<String>) {
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::task::spawn_blocking(stored_credentials),
+    )
+    .await
+    {
+        Ok(Ok(credentials)) => credentials,
+        Ok(Err(err)) => {
+            crate::log_line(&format!("integrations: ante auth list 任务失败：{err}"));
+            (Map::new(), Vec::new())
+        }
+        Err(_) => {
+            crate::log_line("integrations: ante auth list 10s 内没有返回");
+            (Map::new(), Vec::new())
+        }
+    }
+}
 
 /// Keep one copy of a credential file from before the first write we make to
 /// it: this is the user's own sign-in, and a `.bak` is the cheapest way back.
@@ -357,8 +374,7 @@ fn integration_json(p: &Provider, keys: &Map<String, Value>, presets: &[String])
 }
 
 pub async fn list() -> Json<Value> {
-    let keys = read_api_keys();
-    let presets = stored_presets();
+    let (keys, presets) = stored_credentials_async().await;
     let data: Vec<Value> = providers()
         .await
         .iter()
@@ -368,8 +384,7 @@ pub async fn list() -> Json<Value> {
 }
 
 pub async fn get(Path(id): Path<String>) -> Response {
-    let keys = read_api_keys();
-    let presets = stored_presets();
+    let (keys, presets) = stored_credentials_async().await;
     match providers().await.iter().find(|p| p.id == id) {
         Some(p) => crate::envelope(integration_json(p, &keys, &presets)).into_response(),
         None => error(StatusCode::NOT_FOUND, format!("Ante's catalog has no {id}")),
@@ -387,7 +402,7 @@ pub async fn connect_key(Path(id): Path<String>, Json(body): Json<Value>) -> Res
     let Some(secret) = p.secret.clone() else {
         return error(StatusCode::BAD_REQUEST, "provider has no supported secret credential");
     };
-    let (keys, _) = stored_credentials();
+    let (keys, _) = stored_credentials_async().await;
     if secret.contains('/') || keys.keys().any(|name| name.starts_with(&format!("{secret}/"))) {
         return error(StatusCode::BAD_REQUEST, "multiple or labeled accounts are not supported here");
     }
@@ -440,7 +455,7 @@ fn credential_entries(p: &Provider, keys: &Map<String, Value>, presets: &[String
 }
 
 pub async fn credentials() -> Json<Value> {
-    let (keys, presets) = stored_credentials();
+    let (keys, presets) = stored_credentials_async().await;
     let mut data = Vec::new();
     for p in providers().await {
         data.extend(credential_entries(&p, &keys, &presets));
@@ -454,7 +469,7 @@ pub async fn credential_delete(Path(id): Path<String>) -> Response {
     let Some(p) = provider(&id).await else {
         return error(StatusCode::NOT_FOUND, format!("Ante's catalog has no {id}"));
     };
-    let (keys, presets) = stored_credentials();
+    let (keys, presets) = stored_credentials_async().await;
     let mut targets = Vec::new();
     if let Some(secret) = &p.secret {
         if secret.contains('/') || keys.keys().any(|name| name.starts_with(&format!("{secret}/"))) {
@@ -552,7 +567,8 @@ pub async fn connect_oauth(Path(id): Path<String>, Json(_body): Json<Value>) -> 
     let Some(preset) = p.preset.clone() else {
         return error(StatusCode::BAD_REQUEST, format!("{} is not a provider that signs in with OAuth", p.name));
     };
-    if preset.contains('/') || stored_presets().iter().any(|name| name.starts_with(&format!("{preset}/"))) {
+    let (_, presets) = stored_credentials_async().await;
+    if preset.contains('/') || presets.iter().any(|name| name.starts_with(&format!("{preset}/"))) {
         return error(StatusCode::BAD_REQUEST, "multiple or labeled accounts are not supported here");
     }
     let attempt_id = format!("att_{}", token(9));

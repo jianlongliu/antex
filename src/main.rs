@@ -7600,12 +7600,28 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
         )
         .await;
     }
-    if let Err(err) = std::fs::remove_dir_all(&dir) {
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            Json(json!({ "message": format!("cannot delete {id}: {err}") })),
-        )
-            .into_response();
+    let removed = run_blocking_for(
+        "session delete",
+        std::time::Duration::from_secs(10),
+        move || std::fs::remove_dir_all(&dir),
+    )
+    .await;
+    match removed {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                Json(json!({ "message": format!("cannot delete {id}: {err}") })),
+            )
+                .into_response();
+        }
+        Err(status) => {
+            return (
+                status,
+                Json(json!({ "message": format!("cannot delete {id}: timed out") })),
+            )
+                .into_response();
+        }
     }
     // The index outlives the directory; a stale pair would let a later lookup
     // resolve the deleted id to an archive that is no longer there.
