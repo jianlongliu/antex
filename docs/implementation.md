@@ -145,6 +145,12 @@ Ante 暂停时（`TurnPause{Approval}`）垫片发 `permission.asked`，TUI 弹�
 Ante 的权限模式由环境变量决定：`SHIM_PERMISSION_MODE=strict|auto|yolo`（默认 `auto`）。
 要测审批弹窗用 `strict`——`auto` 下多数命令被判定为「可证明安全」直接放行。
 
+## 安全边界（附件与 Origin）
+
+- **`file://` 附件**：只允许会话目录（`meta.dir` / `dir_for`）和临时目录（`$TMPDIR`，含 uploads 与 paste cache）。路径先 canonicalize，再要求落在这些根内；`.ssh` / `.aws` / `.gnupg` / `.config` / `.ante` / `.kube` / `.docker` / `.password-store` / `keychains` / `id_rsa` / `id_ed25519` / `.env*` 一律拒绝。要加根：`ANTEX_ATTACHMENT_ROOTS=/a:/b`；完全放开：`ANTEX_ALLOW_ANY_FILE_ATTACHMENT=1`。被拒的附件会以 `[attachment not sent: …]` 进消息并打日志。
+- **`fs/write`**：只写 `$TMPDIR/uploads`，逐级创建父目录并拒绝 symlink；越界或符号链接回 `400`。
+- **Origin**：带 `Origin` 的请求只放行 loopback、私有网段、本机 hostname 和 `ANTEX_ALLOWED_ORIGINS`（逗号分隔）；公网域名和 `null` 回 `403`。TUI、手机、curl 不带 `Origin`，不受影响。
+
 ## 遥测
 
 **antex 已禁止遥测：自身没有埋点，且强制关闭所有 Ante 子进程的 OTLP 导出。**
