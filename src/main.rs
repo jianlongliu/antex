@@ -1106,6 +1106,10 @@ struct Ante {
     /// Ante drives exactly one session per connection, so a prompt for any
     /// other id has to switch it over first.
     live: Arc<Mutex<Option<String>>>,
+    /// Serializes "decide to switch → attach → send the op" on one connection.
+    /// Without it two prompts for a non-live session can both pass the
+    /// `live_id` check, arm the replay guard twice, and swallow the first turn.
+    attach_gate: Arc<tokio::sync::Mutex<()>>,
     /// While a resume is in flight: the op id of the `UserInput` that will
     /// start the turn we are actually waiting for, which prompt that op carries,
     /// and when the guard was armed. Everything the pump sees until then is the
@@ -1300,6 +1304,7 @@ impl Ante {
         Self {
             ops: Arc::new(tokio::sync::Mutex::new(None)),
             live: Arc::new(Mutex::new(None)),
+            attach_gate: Arc::new(tokio::sync::Mutex::new(())),
             replay_turn: Arc::new(Mutex::new(None)),
             turns: Arc::new(Mutex::new(HashMap::new())),
             turning: Arc::new(Mutex::new(HashMap::new())),
@@ -1608,6 +1613,14 @@ impl Ante {
         self.live.lock().ok().and_then(|slot| slot.clone())
     }
 
+    /// A clone of the current connection's op sender. The lock is released
+    /// inside this call: callers that write `if let Some(ops) = … { send().await }`
+    /// would otherwise hold the guard across the send, stalling the reconnect
+    /// path that needs the same lock to clear a dead connection.
+    async fn current_ops(&self) -> Option<OpSender> {
+        self.ops.lock().await.clone()
+    }
+
     /// Arm the replay guard for a resume: the next turn this op id starts is
     /// ours, everything before it is history coming back. The arm names the
     /// prompt that op carries — Ante echoes it just before the turn it starts,
@@ -1616,6 +1629,17 @@ impl Ante {
     fn expect_turn(&self, arm: ReplayArm) {
         if let Ok(mut slot) = self.replay_turn.lock() {
             *slot = Some(arm);
+        }
+    }
+
+    /// Drop the replay guard if it is the one `turn` armed. A shell request that
+    /// never gets its answer (send failure or timeout) must not leave the next
+    /// turn's events classified as history.
+    fn clear_replay_guard(&self, turn: &str) {
+        if let Ok(mut slot) = self.replay_turn.lock()
+            && slot.as_ref().is_some_and(|arm| arm.turn == turn)
+        {
+            *slot = None;
         }
     }
 
@@ -1662,6 +1686,24 @@ impl Ante {
                 .and_then(|list| list.iter().find(|(_, message)| message == inbox_id))
             {
                 return Some(found.0.clone());
+            }
+        }
+        None
+    }
+
+    /// The client message id for a turn id, under whichever name this session
+    /// is known by. `remember_turn` re-keys the list from the client id to the
+    /// archive id once `SessionStart` arrives, while the pump keeps addressing
+    /// the session by the client id, so both spellings have to be checked.
+    fn message_of_turn(&self, session: &str, turn: &str) -> Option<String> {
+        let canonical = self.archive_of(session).unwrap_or_else(|| session.to_string());
+        let turns = self.turns.lock().ok()?;
+        for key in [session, canonical.as_str()] {
+            if let Some(found) = turns
+                .get(key)
+                .and_then(|list| list.iter().find(|(known, _)| known == turn))
+            {
+                return Some(found.1.clone());
             }
         }
         None
@@ -1717,7 +1759,38 @@ impl Ante {
         let Some(arm) = slot.as_ref() else {
             return Replay::Pass;
         };
-        let (expected, armed) = (arm.turn.clone(), arm.armed);
+        let (expected, armed, kind) = (arm.turn.clone(), arm.armed, arm.kind);
+        // A shell resume is waiting for one answer, not for a turn. Its own
+        // `ShellOutput` ends the replay; every other event before that is
+        // history. Without this the guard stayed armed for the full timeout and
+        // swallowed the next real turn.
+        if kind == ReplayKind::Shell {
+            if let Evt::ShellOutput { .. } = event {
+                if parent == Some(expected.as_str()) {
+                    *slot = None;
+                    return Replay::Pass;
+                }
+                return Replay::Replay;
+            }
+            // A turn this process handed over means the replay is over too; a
+            // historical `TurnStart` has no `turning` entry and is dropped.
+            if let Evt::TurnStart { turn_id } = event {
+                let ours = self
+                    .turning
+                    .lock()
+                    .is_ok_and(|turning| turning.contains_key(&turn_id.to_string()));
+                if ours {
+                    *slot = None;
+                    return Replay::Pass;
+                }
+                return Replay::Replay;
+            }
+            if matches!(event, Evt::Error(_)) || armed.elapsed() > REPLAY_GUARD {
+                *slot = None;
+                return Replay::Pass;
+            }
+            return Replay::Replay;
+        }
         if matches!(event, Evt::TurnStart { turn_id } if turn_id.to_string() == expected) {
             let arm = slot.take();
             return match arm {
@@ -1753,10 +1826,18 @@ impl Ante {
     }
 }
 
+/// What a replay guard is waiting for: the turn a resumed prompt starts, or the
+/// single answer to a resumed `!command`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReplayKind {
+    Turn,
+    Shell,
+}
+
 /// A resume in flight: the op id of the `UserInput` we handed over, the prompt
-/// that op carries (as the client names it), the session it went to, and when
-/// the guard was armed.
+/// that op carries (as the client names it), and when the guard was armed.
 struct ReplayArm {
+    kind: ReplayKind,
     turn: String,
     session: String,
     inbox: String,
@@ -1978,6 +2059,10 @@ struct Store {
     runtime_aliases: Arc<Mutex<HashMap<String, String>>>,
     /// Set when `session_delete` retires a runtime; its reconnect loop exits.
     closed: Arc<std::sync::atomic::AtomicBool>,
+    /// Fires when the runtime's `spawn_ante` task has returned. Deleting a
+    /// session waits on this before unlinking its directory, so Ante cannot
+    /// write a final snapshot into a path that is already gone.
+    exited: Arc<tokio::sync::watch::Sender<bool>>,
     /// Frames fan out to every connected `/api/event` feed.
     events: broadcast::Sender<Value>,
     /// Monotonic sequence and the ring buffer that lets a reconnecting SSE
@@ -2009,6 +2094,7 @@ impl Store {
             runtimes: Arc::new(Mutex::new(HashMap::new())),
             runtime_aliases: Arc::new(Mutex::new(HashMap::new())),
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            exited: Arc::new(tokio::sync::watch::channel(false).0),
             events,
             event_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             event_log: Arc::new(Mutex::new(std::collections::VecDeque::new())),
@@ -2072,6 +2158,7 @@ impl Store {
         // whole map alive through a cycle and make nested runtimes possible.
         runtime.runtimes = Arc::new(Mutex::new(HashMap::new()));
         runtime.closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        runtime.exited = Arc::new(tokio::sync::watch::channel(false).0);
         runtime.last_used = Arc::new(std::sync::atomic::AtomicI64::new(now_ms()));
         runtime.ante = Ante::new();
         // These are session-indexed or process-wide records; a runtime should
@@ -3820,7 +3907,18 @@ async fn spawn_ante(store: Store) {
                 // Anything the client queued while we were down goes out now —
                 // a prompt typed during the outage is held, not dropped.
                 flush_after_reconnect(&store).await;
-                let reason = pump_events(&store, rx).await;
+                // A panic inside the pump used to skip every cleanup step
+                // below, leaving the link reported as Up with no reader. Catch
+                // it here so the reconnect loop always runs.
+                let reason = match futures::FutureExt::catch_unwind(
+                    std::panic::AssertUnwindSafe(pump_events(&store, rx)),
+                )
+                .await
+                {
+                    Ok(reason) => reason,
+                    Err(_) => "the event pump panicked".to_string(),
+                };
+
                 (reason.clone(), reason)
             }
             Err(err) => ("cannot reach Ante".to_string(), err),
@@ -3843,6 +3941,7 @@ async fn spawn_ante(store: Store) {
         }
         tokio::time::sleep(std::time::Duration::from_secs_f32(delay)).await;
     }
+    let _ = store.exited.send(true);
 }
 
 /// 重连之后把掉线期间排队的消息交出去。交之前会先把连接切回那条会话，所以
@@ -3894,6 +3993,7 @@ async fn attach_session(
     mode: PermissionMode,
     expect: &Id,
     inbox: &str,
+    kind: ReplayKind,
 ) {
     // The event pump resolves every event through `active`, so point it at the
     // session being attached before the resume/start goes out. The replay that
@@ -3916,6 +4016,7 @@ async fn attach_session(
     match archive {
         Some(session_id) => {
             store.ante.expect_turn(ReplayArm {
+                kind,
                 turn: expect.to_string(),
                 session: id.to_string(),
                 inbox: inbox.to_string(),
@@ -5101,14 +5202,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                 // Look the boundary up *before* truncating: the mapping is what
                 // knows which client message started this turn, and dropping the
                 // turns from here on takes that entry with it.
-                let boundary = store
-                    .ante
-                    .turns
-                    .lock()
-                    .ok()
-                    .and_then(|turns| {
-                        turns.get(&session)?.iter().find(|(known, _)| known == &turn).map(|(_, message)| message.clone())
-                    });
+                let boundary = store.ante.message_of_turn(&session, &turn);
                 store.ante.forget_turns_from(&session, &turn);
                 if let Some(wait) = store.ante.rewind_wait.lock().ok().and_then(|mut slot| slot.take()) {
                     let _ = wait.send(Ok(()));
@@ -5322,7 +5416,7 @@ async fn permission_reply(
             message: None,
         })
         .collect();
-    if let Some(ops) = store.ante.ops.lock().await.clone() {
+    if let Some(ops) = store.ante.current_ops().await {
         let op = Op::ApprovalResponse { turn_id: pending.turn_id, responses };
         if let Err(err) = ops.send(ante_sdk::protocol::op_msg(op)).await {
             eprintln!("permission: send failed: {err}");
@@ -5367,7 +5461,7 @@ async fn session_compact(
         .ante
         .compact_requested
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    if let Some(ops) = store.ante.ops.lock().await.clone() {
+    if let Some(ops) = store.ante.current_ops().await {
         let op = Op::Compact { instructions: None };
         if let Err(err) = ops.send(ante_sdk::protocol::op_msg(op)).await {
             store
@@ -5569,7 +5663,7 @@ async fn session_fork(
         },
         None => None,
     };
-    let Some(ops) = store.ante.ops.lock().await.clone() else {
+    let Some(ops) = store.ante.current_ops().await else {
         return refused(
             StatusCode::CONFLICT,
             "Ante is not connected right now; try again in a moment.".to_string(),
@@ -5766,7 +5860,7 @@ async fn session_model(
     // switch for a session that is not attached only lands in the records above;
     // `attach_session` carries the recorded pair when that session comes back.
     if store.ante.live_id().as_deref() == Some(session_id.as_str())
-        && let Some(ops) = store.ante.ops.lock().await.clone()
+        && let Some(ops) = store.ante.current_ops().await
     {
         let update = ante_sdk::protocol::SessionUpdate {
             provider: Some(provider),
@@ -5798,7 +5892,7 @@ async fn session_agent(
         *slot = agent.clone();
     }
     if store.ante.live_id().as_deref() == Some(id.as_str())
-        && let Some(ops) = store.ante.ops.lock().await.clone()
+        && let Some(ops) = store.ante.current_ops().await
     {
         let update = ante_sdk::protocol::SessionUpdate {
             permission_mode: Some(mode),
@@ -5818,7 +5912,7 @@ async fn session_interrupt(State(store): State<Store>, Path(id): Path<String>) -
     // `Interrupt` reaches whichever session the one connection is driving; a
     // request for another spelling of it must not stop an unrelated turn.
     if store.ante.live_id().as_deref() == Some(id.as_str())
-        && let Some(ops) = store.ante.ops.lock().await.clone()
+        && let Some(ops) = store.ante.current_ops().await
     {
         match ops.send(ante_sdk::protocol::op_msg(Op::Interrupt)).await {
             Ok(()) => interrupted = true,
@@ -6071,13 +6165,16 @@ async fn session_shell(
     let input = ante_sdk::protocol::op_msg(Op::ShellInput(command));
     let op_id = input.id.to_string();
     let shell_id = format!("sh_{}", op_id.trim_start_matches("op_"));
-    let hot = store.ante.ops.lock().await.clone();
+    let hot = store.ante.current_ops().await;
     let Some(ops) = hot else {
         return refused(
             axum::http::StatusCode::CONFLICT,
             "Ante is not connected right now; try again in a moment.".to_string(),
         );
     };
+    // Same transaction as a prompt: decide the switch, attach, and send before
+    // another request can move the connection under this shell.
+    let _attach = store.ante.attach_gate.lock().await;
     // Point the pump at this session before the op goes out: it publishes nothing
     // for an event it cannot attribute, and the output is the answer this request
     // is waiting on. A prompt does the same thing for the same reason.
@@ -6087,12 +6184,13 @@ async fn session_shell(
     if store.ante.live_id().as_deref() != Some(id.as_str()) {
         // Switching runs through a resume, whose replay the guard drops; the
         // shell op follows, and its output is what this call is waiting on.
-        attach_session(&store, &ops, &id, current_permission_mode(&store), &input.id, &op_id).await;
+        attach_session(&store, &ops, &id, current_permission_mode(&store), &input.id, &op_id, ReplayKind::Shell).await;
     }
     if let Ok(mut waits) = store.ante.shell_waits.lock() {
         waits.insert(op_id.clone(), json!({ "sessionID": id, "shellID": shell_id }));
     }
     if let Err(err) = ops.send(input).await {
+        store.ante.clear_replay_guard(&op_id);
         if let Ok(mut waits) = store.ante.shell_waits.lock() {
             waits.remove(&op_id);
         }
@@ -6101,6 +6199,9 @@ async fn session_shell(
             format!("Could not reach Ante: {err}"),
         );
     }
+    // The op is out; the answer may take minutes, so do not hold the switch
+    // gate while waiting for it.
+    drop(_attach);
     // Ante answers once. A host that dies mid-command never does, so the wait is
     // bounded — and the command itself may legitimately run for a while.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
@@ -6113,6 +6214,7 @@ async fn session_shell(
     if let Ok(mut waits) = store.ante.shell_waits.lock() {
         waits.remove(&op_id);
     }
+    store.ante.clear_replay_guard(&op_id);
     refused(
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         "Ante did not report the command's result in time.".to_string(),
@@ -6257,7 +6359,7 @@ async fn session_revert_commit(State(store): State<Store>, Path(id): Path<String
             format!("Ante cannot rewind to {turn}"),
         );
     };
-    let Some(ops) = store.ante.ops.lock().await.clone() else {
+    let Some(ops) = store.ante.current_ops().await else {
         return refused(
             axum::http::StatusCode::CONFLICT,
             "Ante is not connected right now; try again in a moment.".to_string(),
@@ -7178,7 +7280,18 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
     }
     // Stop the worker before unlinking its log; otherwise the Ante child can
     // write a final meta/dialog snapshot into a directory that is already gone.
+    let runtime = shared.existing_runtime(&id);
     shared.close_runtime(&id);
+    if let Some(runtime) = runtime {
+        let mut exited = runtime.exited.subscribe();
+        // The child learns to exit from its closed stdin; give it a moment to
+        // finish its final write. A wedged child must not block the delete.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            exited.wait_for(|exited| *exited),
+        )
+        .await;
+    }
     if let Err(err) = std::fs::remove_dir_all(&dir) {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -7662,7 +7775,13 @@ fn ante_session_info(id: &str) -> Option<Value> {
     }))
 }
 
-async fn session_get(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
+async fn session_get(
+    State(store): State<Store>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    if !safe_id(&id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let store = store.session_store(&id);
     let id = store.canonical_session(&id);
     let mut info = store
@@ -7694,7 +7813,7 @@ async fn session_get(State(store): State<Store>, Path(id): Path<String>) -> Json
     info["status"] = store.ante.execution_json(&id);
     // The route's schema is `{data: Session.Info}` with additionalProperties:false;
     // a bare object makes the client read `.id` off undefined.
-    Json(json!({ "data": info }))
+    Ok(Json(json!({ "data": info })))
 }
 
 /// The assistant message a step writes into. Both halves of the shim need the
@@ -8180,7 +8299,10 @@ async fn session_messages(
     State(store): State<Store>,
     Path(id): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> Json<Value> {
+) -> Result<Json<Value>, StatusCode> {
+    if !safe_id(&id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let store = store.session_store(&id);
     let id = store.canonical_session(&id);
     // Ante's log is the transcript, live session or not: it holds every step and
@@ -8208,7 +8330,7 @@ async fn session_messages(
         data.reverse();
     }
     let (data, cursor) = paginate_messages(data, cursor_arg, limit, descending);
-    Json(json!({ "data": data, "cursor": cursor }))
+    Ok(Json(json!({ "data": data, "cursor": cursor })))
 }
 
 /// `GET /api/session/{id}/message/{messageID}` — one authoritative message.
@@ -8222,6 +8344,9 @@ async fn session_message(
     State(store): State<Store>,
     Path((id, message_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, StatusCode> {
+    if !safe_id(&id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let store = store.session_store(&id);
     let id = store.canonical_session(&id);
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
@@ -8391,7 +8516,7 @@ async fn session_update(
         info["title"] = json!(shown);
     }
     if store.ante.live_id().as_deref() == Some(id.as_str())
-        && let Some(ops) = store.ante.ops.lock().await.clone()
+        && let Some(ops) = store.ante.current_ops().await
     {
         let update = SessionUpdate { title: Some(shown.clone()), ..Default::default() };
         if let Err(err) = ops.send(ante_sdk::protocol::op_msg(Op::UpdateSession(update))).await {
@@ -8422,7 +8547,13 @@ async fn session_move(Path(_id): Path<String>, Json(_body): Json<Value>) -> Resp
 /// The same transcript the message route serves, wrapped with the session it
 /// belongs to. Upstream's `sanitize` flag strips absolute paths; this payload is
 /// Ante's own log and is not rewritten, so both spellings answer alike.
-async fn session_export(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
+async fn session_export(
+    State(store): State<Store>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    if !safe_id(&id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let store = store.session_store(&id);
     let id = store.canonical_session(&id);
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
@@ -8441,7 +8572,7 @@ async fn session_export(State(store): State<Store>, Path(id): Path<String>) -> J
         });
     info["id"] = json!(id);
     let messages = replay_session(&archive, &store.handed_for(&archive));
-    Json(json!({ "data": { "info": info, "messages": messages } }))
+    Ok(Json(json!({ "data": { "info": info, "messages": messages } })))
 }
 
 /// One session as the stats fold wants it: when it started, Ante's own summary of
@@ -8634,14 +8765,15 @@ async fn flush_queue(store: &Store, session: &str) -> bool {
     let Some((inbox_id, text)) = store.steer_head(session) else {
         return false;
     };
-    let Some(ops) = store.ante.ops.lock().await.clone() else {
+    let Some(ops) = store.ante.current_ops().await else {
         store.set_delivery(session, &inbox_id, "queue");
         return false;
     };
+    let _attach = store.ante.attach_gate.lock().await;
     let input = ante_sdk::protocol::op_msg(Op::UserInput(text));
     store.ante.note_turning(&input.id.to_string(), &inbox_id);
     if store.ante.live_id().as_deref() != Some(session) {
-        attach_session(store, &ops, session, current_permission_mode(store), &input.id, &inbox_id)
+        attach_session(store, &ops, session, current_permission_mode(store), &input.id, &inbox_id, ReplayKind::Turn)
             .await;
     }
     if let Err(err) = ops.send(input).await {
@@ -8728,7 +8860,7 @@ async fn session_inbox_update(
     // until Ante folds it into the turn.
     store.set_delivery(&id, &inbox_id, "steer");
     let live = store.ante.live_id().as_deref() == Some(id.as_str());
-    match store.ante.ops.lock().await.clone() {
+    match store.ante.current_ops().await {
         Some(ops) => {
             // Steering only means something in the live session's running turn.
             let op = if live && store.ante.busy() {
@@ -9043,17 +9175,20 @@ async fn session_prompt(
     // the switch route for a plain `shift+tab`), so the agent is applied here.
     let mode = current_permission_mode(&store);
 
-    let ops = store.ante.ops.lock().await.clone();
-    // Ante drives one session per connection, so a prompt aimed at a session
-    // other than the live one switches it over first. `attach_session` points
-    // the pump at the target; a same-session prompt points it here because
-    // there is no attach to do it.
-    let switch = store.ante.live_id().as_deref() != Some(id);
-    if !switch && let Ok(mut active) = store.ante.active.lock() {
-        *active = Some(id.to_string());
-    }
+    let ops = store.ante.current_ops().await;
     match ops {
         Some(ops) => {
+            // The live check, the attach and the send are one transaction: two
+            // prompts for a non-live session must not both decide to switch.
+            let _attach = store.ante.attach_gate.lock().await;
+            // Ante drives one session per connection, so a prompt aimed at a
+            // session other than the live one switches it over first.
+            // `attach_session` points the pump at the target; a same-session
+            // prompt points it here because there is no attach to do it.
+            let switch = store.ante.live_id().as_deref() != Some(id);
+            if !switch && let Ok(mut active) = store.ante.active.lock() {
+                *active = Some(id.to_string());
+            }
             if switch {
                 // A turn may have started between the check above and here.
                 // Never move `active` under a running turn: put the prompt back
@@ -9079,7 +9214,7 @@ async fn session_prompt(
                 let input = ante_sdk::protocol::op_msg(Op::UserInput(staged.clone()));
                 store.ante.note_turning(&input.id.to_string(), &user_id);
                 let fresh = store.ante.resumable_archive_of(&id).is_none();
-                attach_session(&store, &ops, id, mode, &input.id, &user_id).await;
+                attach_session(&store, &ops, id, mode, &input.id, &user_id, ReplayKind::Turn).await;
                 if fresh {
                     // The real server announces the title once; Ante titles from
                     // the first message too, so mirror it here.
@@ -12062,6 +12197,112 @@ mod tests {
         assert!(store.ante.turn_of("ses_elsewhere", "msg_first").is_none());
     }
 
+    /// `SessionStart` re-keys the turn list under Ante's archive id while the
+    /// pump keeps addressing the session by the client id. The undo boundary
+    /// lookup has to follow both names, or a successful rewind publishes no
+    /// `session.revert.committed` and the client keeps the old rows on screen.
+    #[test]
+    fn an_undo_boundary_is_found_after_the_archive_rename() {
+        let dir = std::env::temp_dir().join(format!("antex-undo-archive-{}", std::process::id()));
+        let archive = "ses_archive_undo";
+        std::fs::create_dir_all(dir.join("sessions").join(archive)).expect("temp session dir");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+        let store = Store::new();
+        store
+            .ante
+            .archives
+            .lock()
+            .unwrap()
+            .insert("ses_client_undo".to_string(), archive.to_string());
+        store.ante.turns.lock().unwrap().insert(
+            archive.to_string(),
+            vec![("op_a".to_string(), "msg_a".to_string())],
+        );
+        assert_eq!(
+            store.ante.message_of_turn("ses_client_undo", "op_a").as_deref(),
+            Some("msg_a")
+        );
+        assert_eq!(store.ante.message_of_turn(archive, "op_a").as_deref(), Some("msg_a"));
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Session ids are a single path component; the transcript routes must not
+    /// let a percent-decoded `../` reach the filesystem.
+    #[test]
+    fn a_session_id_is_one_path_component() {
+        assert!(safe_id("ses_abc-123"));
+        assert!(!safe_id(""));
+        assert!(!safe_id("../etc"));
+        assert!(!safe_id("..%2F.."));
+        assert!(!safe_id("a/b"));
+    }
+
+    /// A rewind on a session the client named must still publish its boundary
+    /// after `SessionStart` re-keyed the turn list under the archive id.
+    #[test]
+    fn a_rewind_on_a_client_named_session_publishes_its_boundary() {
+        let dir = std::env::temp_dir().join(format!("antex-rewind-client-{}", std::process::id()));
+        let archive = "ses_archive_rewind";
+        std::fs::create_dir_all(dir.join("sessions").join(archive)).expect("temp session dir");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let seen = runtime.block_on(async {
+            let store = Store::new();
+            store
+                .ante
+                .archives
+                .lock()
+                .unwrap()
+                .insert("ses_client_rewind".to_string(), archive.to_string());
+            *store.ante.active.lock().unwrap() = Some("ses_client_rewind".to_string());
+            let mut feed = store.events.subscribe();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let turn = ante_sdk::protocol::Id::new("op_a");
+            store.ante.turns.lock().unwrap().insert(
+                archive.to_string(),
+                vec![(turn.to_string(), "msg_a".to_string())],
+            );
+            tx.send(ante_sdk::protocol::event_msg(
+                Evt::SessionRewound { to: turn },
+                None,
+            ))
+            .expect("queue rewind");
+            drop(tx);
+            pump_events(&store, rx).await;
+            let mut seen = Vec::new();
+            while let Ok(event) = feed.try_recv() {
+                seen.push(event);
+            }
+            seen
+        });
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let committed = seen
+            .iter()
+            .find(|event| event["type"] == json!("session.revert.committed"))
+            .expect("the client must learn the rewind boundary");
+        assert_eq!(committed["data"]["to"], json!("msg_a"));
+    }
+
     /// A rewind truncates Ante's own log, so the prompts past the boundary are
     /// gone — they must stop being offered as undo targets as well.
     #[test]
@@ -12126,6 +12367,7 @@ mod tests {
     fn only_an_awaited_shell_result_survives_the_replay_guard() {
         let store = Store::new();
         store.ante.expect_turn(ReplayArm {
+            kind: ReplayKind::Turn,
             turn: "op_expected".to_string(),
             session: "ses_a".to_string(),
             inbox: "msg_a".to_string(),
@@ -12146,6 +12388,45 @@ mod tests {
             Some("op_new"),
         );
         assert!(matches!(fresh, Replay::Pass));
+    }
+
+    /// A shell switch arms a shell guard, not a turn guard: its own output lifts
+    /// it, and the next real turn must not be classified as replay.
+    #[test]
+    fn a_shell_resume_guard_lifts_when_its_output_arrives() {
+        let store = Store::new();
+        store.ante.expect_turn(ReplayArm {
+            kind: ReplayKind::Shell,
+            turn: "op_shell".to_string(),
+            session: "ses_a".to_string(),
+            inbox: "sh_1".to_string(),
+            armed: std::time::Instant::now(),
+        });
+        // History replayed by the resume is still dropped.
+        let old_turn = store.ante.dropping(
+            &Evt::TurnStart { turn_id: ante_sdk::protocol::Id::new("op_old") },
+            None,
+        );
+        assert!(matches!(old_turn, Replay::Replay));
+
+        // Our shell's answer lifts the guard and passes through.
+        let output = store.ante.dropping(
+            &Evt::ShellOutput {
+                command: "ls".into(),
+                stdout: "x".into(),
+                stderr: String::new(),
+                exit_code: Some(0),
+            },
+            Some("op_shell"),
+        );
+        assert!(matches!(output, Replay::Pass));
+
+        // The guard is gone: the next turn is ordinary traffic.
+        let next = store.ante.dropping(
+            &Evt::TurnStart { turn_id: ante_sdk::protocol::Id::new("op_next") },
+            None,
+        );
+        assert!(matches!(next, Replay::Pass));
     }
 
     /// A `!command` Ante ran belongs to no model call, so it must survive the
