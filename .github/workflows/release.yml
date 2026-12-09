@@ -163,6 +163,7 @@ jobs:
         id: ver
         run: |
           pkgver=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          echo "pkgver=$pkgver" >> "$GITHUB_OUTPUT"
           echo "tag=v$pkgver" >> "$GITHUB_OUTPUT"
           # 通道由版本号里的字母后缀决定：`2026.10.18rc1` 是预览，`2026.10.18` 是正式。
           # 纯日期号（含当日序号 `.2`）里不会有字母，所以「有字母 = 预览」这条判据够稳，
@@ -180,6 +181,18 @@ jobs:
       - name: 看一眼要上传什么
         run: find artifacts -type f | sort
 
+      # 版本化的 Release 说明放在 docs/release-notes/<pkgver>.md。预览版要写清
+      # 「实验性修复、不建议安装」，不能让自动生成的 notes 代替这段警告。
+      - name: 选 Release 说明
+        id: notes
+        run: |
+          notes="docs/release-notes/${{ steps.ver.outputs.pkgver }}.md"
+          if [ -f "$notes" ]; then
+            echo "body_path=$notes" >> "$GITHUB_OUTPUT"
+          else
+            echo "body_path=" >> "$GITHUB_OUTPUT"
+          fi
+
       # 校验和跟产物一起上传，文件名 SHA256SUMS 与 nstatus 一致。
       # 先把产物收平到一个目录再算，这样文件里只有文件名、没有 artifacts/ 前缀，
       # 下载后 `sha256sum -c SHA256SUMS` 就能直接跑。
@@ -193,7 +206,22 @@ jobs:
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
 
-      - name: 挂到 Release
+      - name: 挂到 Release（版本化说明）
+        if: steps.notes.outputs.body_path != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          body_path: ${{ steps.notes.outputs.body_path }}
+          files: |
+            dist/*.pkg.tar.zst
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          # 预览走 prerelease 通道。GitHub 不允许 prerelease 成为 latest，
+          # 所以正式版的 `/releases/latest` 不会被它顶掉，这里不必再写 make_latest。
+          prerelease: ${{ steps.ver.outputs.prerelease }}
+
+      - name: 挂到 Release（自动说明）
+        if: steps.notes.outputs.body_path == ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
@@ -202,6 +230,4 @@ jobs:
             dist/*.tar.gz
             dist/SHA256SUMS
           generate_release_notes: true
-          # 预览走 prerelease 通道。GitHub 不允许 prerelease 成为 latest，
-          # 所以正式版的 `/releases/latest` 不会被它顶掉，这里不必再写 make_latest。
           prerelease: ${{ steps.ver.outputs.prerelease }}
