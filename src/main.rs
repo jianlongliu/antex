@@ -2607,6 +2607,22 @@ impl Store {
         }
     }
 
+    /// Put prompts back into this session's hold queue, preserving their place
+    /// by creation time. Used when a turn ends before a steer ever reached a
+    /// step boundary: the client must keep drawing it as pending, not as a
+    /// delivered message that jumped below the reply.
+    fn requeue_items(&self, session: &str, mut items: Vec<Value>) {
+        if items.is_empty() {
+            return;
+        }
+        let key = self.canonical_session(session);
+        if let Ok(mut queues) = self.pending.lock() {
+            let queue = queues.entry(key).or_default();
+            queue.append(&mut items);
+            queue.sort_by_key(|item| item["time"]["created"].as_i64().unwrap_or(0));
+        }
+    }
+
     /// Re-label a held prompt. Steering one does not deliver it — it moves it from
     /// the queue to Ante's inbox, and the pump clears it when Ante says it took it.
     fn set_delivery(&self, session: &str, inbox_id: &str, delivery: &str) {
@@ -5280,27 +5296,17 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                 // steer Ante never reported is past the boundary it was waiting
                 // for, so it stops being "pending" either way.
                 store.ante.set_busy(false);
-                let mut settled = store.take_acked(&session);
-                settled.extend(
-                    store
-                        .take_steers(&session)
-                        .iter()
-                        .filter_map(|item| item["id"].as_str().map(str::to_string)),
-                );
-                settled.sort();
-                settled.dedup();
-                for inbox_id in settled {
-                    // A steered prompt keeps its queue entry past its step, so the
-                    // sweep would otherwise announce it twice.
-                    if store.claim_delivered(&inbox_id) {
-                        continue;
-                    }
-                    log_line(&format!("ante: 回合结束时 {inbox_id} 仍未送达，按已送达处理"));
-                    store.publish_durable(
-                        "session.inbox.delivered",
-                        json!({ "inboxID": inbox_id, "sessionID": session }),
-                        &session,
-                    );
+                // Clear the step-boundary delivery notes; delivered steers are
+                // done. Anything still pending was never read by the model. Do
+                // not publish `delivered` here: the client moves the prompt to
+                // the end on that event, which puts it below the reply it just
+                // received. Requeue it as the next turn instead.
+                let _ = store.take_acked(&session);
+                let requeued = requeue_unread_steers(&store, &session);
+                if requeued > 0 {
+                    log_line(&format!(
+                        "ante: 回合结束时 {requeued} 条未送达消息重新排队"
+                    ));
                 }
                 flush_after_turn(&store, &session).await;
             }
@@ -9192,6 +9198,29 @@ async fn flush_after_turn(store: &Store, finished: &str) {
     }
 }
 
+/// A turn ended before these steers reached a step boundary, so the model never
+/// read them. Publishing `delivered` now would make the client move each prompt
+/// below the reply already on screen; put them back in the queue instead. The
+/// next turn's first step publishes `delivered` before `step.started`, which is
+/// the order the transcript needs. Prompts already delivered at a step are
+/// dropped from the hold queue.
+fn requeue_unread_steers(store: &Store, session: &str) -> usize {
+    let mut unread = Vec::new();
+    for mut item in store.take_steers(session) {
+        let Some(id) = item["id"].as_str().map(str::to_string) else {
+            continue;
+        };
+        if store.claim_delivered(&id) {
+            continue;
+        }
+        item["delivery"] = json!("queue");
+        unread.push(item);
+    }
+    let count = unread.len();
+    store.requeue_items(session, unread);
+    count
+}
+
 /// `GET /api/session/{id}/inbox` — what the client queued and we are holding.
 async fn session_inbox(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
     let id = store.canonical_session(&id);
@@ -11256,6 +11285,42 @@ mod tests {
             assert_eq!(queued.len(), 1);
             assert_eq!(queued[0]["delivery"], json!("queue"));
         });
+    }
+
+    #[test]
+    fn turn_end_requeues_unread_steers_instead_of_delivering_them() {
+        let store = Store::new();
+        {
+            let mut queues = store.pending.lock().unwrap();
+            queues
+                .entry("ses_a".to_string())
+                .or_default()
+                .extend([
+                    json!({
+                        "id": "msg_done", "sessionID": "ses_a", "delivery": "steer",
+                        "time": { "created": 1 }, "payload": { "text": "done" },
+                    }),
+                    json!({
+                        "id": "msg_new", "sessionID": "ses_a", "delivery": "steer",
+                        "time": { "created": 2 }, "payload": { "text": "new" },
+                    }),
+                    json!({
+                        "id": "msg_later", "sessionID": "ses_a", "delivery": "queue",
+                        "time": { "created": 3 }, "payload": { "text": "later" },
+                    }),
+                ]);
+        }
+        store.mark_delivered("msg_done");
+        assert_eq!(requeue_unread_steers(&store, "ses_a"), 1);
+        let queued = store.queued("ses_a");
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0]["id"], json!("msg_new"));
+        assert_eq!(queued[0]["delivery"], json!("queue"));
+        assert_eq!(queued[1]["id"], json!("msg_later"));
+        assert!(
+            queued.iter().all(|item| item["id"] != json!("msg_done")),
+            "a steer delivered at a step must not be requeued"
+        );
     }
 
     #[test]
