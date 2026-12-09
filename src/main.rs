@@ -6164,6 +6164,38 @@ impl Drop for FsListClaim {
 /// responsive even if it does return; answer empty and let the path cool down.
 const FS_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Reading a session's event log is synchronous and its size is unbounded. Ten
+/// clients opening one long transcript used to park every tokio worker in
+/// `serde_json`, which made `/api/health` time out with the rest of the server.
+/// Run these reads on the blocking pool; the timeout only bounds how long the
+/// request waits, not the OS thread already inside the read.
+const HEAVY_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn run_blocking<T: Send + 'static>(
+    label: &'static str,
+    task: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, StatusCode> {
+    run_blocking_for(label, HEAVY_READ_TIMEOUT, task).await
+}
+
+async fn run_blocking_for<T: Send + 'static>(
+    label: &'static str,
+    limit: std::time::Duration,
+    task: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, StatusCode> {
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(task)).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(err)) => {
+            log_line(&format!("{label}: 阻塞任务失败：{err}"));
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+        Err(_) => {
+            log_line(&format!("{label}: {}s 内没有返回", limit.as_secs()));
+            Err(StatusCode::GATEWAY_TIMEOUT)
+        }
+    }
+}
+
 /// Landing points for panels Ante has nothing to fill: the shape still has to
 /// match the schema, or the client validates the response away and the panel
 /// degrades silently instead of showing up empty.
@@ -7581,8 +7613,8 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
 
 async fn sessions_list(
     Query(params): Query<HashMap<String, String>>,
-) -> Json<Value> {
-    let mut sessions = ante_sessions();
+) -> Result<Json<Value>, StatusCode> {
+    let mut sessions = run_blocking("session list", ante_sessions).await?;
     // Search is a title filter, as upstream's `?search=` is.
     if let Some(search) = params
         .get("search")
@@ -7645,7 +7677,7 @@ async fn sessions_list(
     let cursor = next
         .map(|next| json!({ "next": next }))
         .unwrap_or_else(|| json!({}));
-    Json(json!({ "data": sessions, "cursor": cursor }))
+    Ok(Json(json!({ "data": sessions, "cursor": cursor })))
 }
 
 async fn session_create(
@@ -7742,15 +7774,33 @@ async fn session_create(
         .or_else(|| params.get("directory").map(String::as_str))
         .map(str::to_string)
         .filter(|directory| !directory.is_empty());
-    let directory = directory.filter(|directory| {
-        let exists = std::path::Path::new(directory).is_dir();
-        if !exists {
-            log_line(&format!(
-                "session: 忽略不存在的目录 {directory}，使用默认目录"
-            ));
+    let directory = match directory {
+        Some(directory) => {
+            let probe = directory.clone();
+            match run_blocking_for(
+                "session directory",
+                std::time::Duration::from_secs(2),
+                move || std::path::Path::new(&probe).is_dir(),
+            )
+            .await
+            {
+                Ok(true) => Some(directory),
+                Ok(false) => {
+                    log_line(&format!(
+                        "session: 忽略不存在的目录 {directory}，使用默认目录"
+                    ));
+                    None
+                }
+                Err(_) => {
+                    log_line(&format!(
+                        "session: 目录 {directory} 无法在 2s 内确认，使用默认目录"
+                    ));
+                    None
+                }
+            }
         }
-        exists
-    });
+        None => None,
+    };
     if let Some(directory) = &directory {
         store.remember_dir(&id, directory);
     }
@@ -8037,19 +8087,24 @@ async fn session_get(
     }
     let store = store.session_store(&id);
     let id = store.canonical_session(&id);
-    let mut info = store
-        .session(&id)
-        .or_else(|| ante_session_info(&id))
-        .unwrap_or_else(|| {
-            let directory = store.dir_for(&id).unwrap_or_else(default_directory);
-            session_info_with_dir(
-                &id,
-                "Ante session",
-                store.current_model(),
-                &store.shown_variant(),
-                &directory,
-            )
-        });
+    let mut info = if let Some(info) = store.session(&id) {
+        info
+    } else {
+        let fallback_id = id.clone();
+        match run_blocking("session info", move || ante_session_info(&fallback_id)).await? {
+            Some(info) => info,
+            None => {
+                let directory = store.dir_for(&id).unwrap_or_else(default_directory);
+                session_info_with_dir(
+                    &id,
+                    "Ante session",
+                    store.current_model(),
+                    &store.shown_variant(),
+                    &directory,
+                )
+            }
+        }
+    };
     // The caller asked for this spelling; answer with it even when the info
     // came from an in-memory row created under the other alias.
     info["id"] = json!(id);
@@ -8563,7 +8618,9 @@ async fn session_messages(
     // the prompts it submitted. A session the client named itself lives under the
     // archive Ante opened for it, so that is what gets read back.
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
-    let mut data = replay_session(&archive, &store.handed_for(&archive));
+    let handed = store.handed_for(&archive);
+    let mut data =
+        run_blocking("session transcript", move || replay_session(&archive, &handed)).await?;
     let cursor_arg = params.get("cursor").map(String::as_str);
     let limit = params.get("limit").and_then(|value| value.parse::<usize>().ok());
     // The ordering has to be recovered from the cursor, not from `order`, because
@@ -8603,7 +8660,9 @@ async fn session_message(
     let store = store.session_store(&id);
     let id = store.canonical_session(&id);
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
-    let messages = replay_session(&archive, &store.handed_for(&archive));
+    let handed = store.handed_for(&archive);
+    let messages =
+        run_blocking("session message", move || replay_session(&archive, &handed)).await?;
     if let Some(message) = messages
         .into_iter()
         .find(|message| message["id"] == message_id.as_str())
@@ -8810,21 +8869,35 @@ async fn session_export(
     let store = store.session_store(&id);
     let id = store.canonical_session(&id);
     let archive = store.ante.archive_of(&id).unwrap_or_else(|| id.clone());
-    let mut info = store
-        .session(&id)
-        .or_else(|| ante_session_info(&id))
-        .unwrap_or_else(|| {
-            let directory = store.dir_for(&id).unwrap_or_else(default_directory);
-            session_info_with_dir(
-                &id,
-                &derived_title(&archive),
-                store.current_model(),
-                &store.shown_variant(),
-                &directory,
-            )
-        });
+    let mut info = if let Some(info) = store.session(&id) {
+        info
+    } else {
+        let fallback_id = id.clone();
+        match run_blocking("session info", move || ante_session_info(&fallback_id)).await? {
+            Some(info) => info,
+            None => {
+                let directory = store.dir_for(&id).unwrap_or_else(default_directory);
+                let model = store.current_model();
+                let variant = store.shown_variant();
+                let fallback_archive = archive.clone();
+                let fallback_id = id.clone();
+                run_blocking("session info", move || {
+                    session_info_with_dir(
+                        &fallback_id,
+                        &derived_title(&fallback_archive),
+                        model,
+                        &variant,
+                        &directory,
+                    )
+                })
+                .await?
+            }
+        }
+    };
     info["id"] = json!(id);
-    let messages = replay_session(&archive, &store.handed_for(&archive));
+    let handed = store.handed_for(&archive);
+    let messages =
+        run_blocking("session export", move || replay_session(&archive, &handed)).await?;
     Ok(Json(json!({ "data": { "info": info, "messages": messages } })))
 }
 
@@ -8961,32 +9034,36 @@ fn stats_from_rows(rows: &[SessionRow], from: Option<i64>, to: i64) -> Value {
 /// `GET /api/experimental/session/stats` — `/stats`.
 async fn session_stats(
     axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
-) -> Json<Value> {
+) -> Result<Json<Value>, StatusCode> {
     let from = params.get("from").and_then(|value| value.parse::<i64>().ok());
     let to = now_ms();
-    let mut rows = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(ante_home().join("sessions")) {
-        for entry in entries.flatten() {
-            let dir = entry.file_name().to_string_lossy().into_owned();
-            // Only sessions Ante wrote a summary for carry numbers at all.
-            let Some(meta) = session_meta(&dir) else {
-                continue;
-            };
-            let created = meta
-                .get("started_time")
-                .and_then(Value::as_str)
-                .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
-                .map(|when| when.timestamp_millis())
-                .unwrap_or_else(now_ms);
-            // Out of range sessions are skipped before their log is read: this is
-            // one file per session, and the client asks for a year at a time.
-            if from.is_some_and(|from| created < from) {
-                continue;
+    let data = run_blocking("session stats", move || {
+        let mut rows = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(ante_home().join("sessions")) {
+            for entry in entries.flatten() {
+                let dir = entry.file_name().to_string_lossy().into_owned();
+                // Only sessions Ante wrote a summary for carry numbers at all.
+                let Some(meta) = session_meta(&dir) else {
+                    continue;
+                };
+                let created = meta
+                    .get("started_time")
+                    .and_then(Value::as_str)
+                    .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                    .map(|when| when.timestamp_millis())
+                    .unwrap_or_else(now_ms);
+                // Out of range sessions are skipped before their log is read: this is
+                // one file per session, and the client asks for a year at a time.
+                if from.is_some_and(|from| created < from) {
+                    continue;
+                }
+                rows.push(SessionRow { created, prompts: count_prompts(&dir), meta });
             }
-            rows.push(SessionRow { created, prompts: count_prompts(&dir), meta });
         }
-    }
-    Json(json!({ "data": stats_from_rows(&rows, from, to) }))
+        stats_from_rows(&rows, from, to)
+    })
+    .await?;
+    Ok(Json(json!({ "data": data })))
 }
 
 /// `GET /api/skill` — `/skills`.
@@ -9374,8 +9451,37 @@ async fn session_prompt(
     }
     let allow_any = std::env::var("ANTEX_ALLOW_ANY_FILE_ATTACHMENT")
         .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
-    let (staged, files, dropped) =
-        attachments::stage_with_roots(&text, &attachments_in, &roots, allow_any);
+    // Staging decodes images and reads every attachment; keep it off the async
+    // workers. A file on a stalled mount must not take the whole server with it.
+    // With no attachments there is nothing to stage, and the extra yield would
+    // change the ordering the busy/queue path (and its tests) rely on.
+    let (staged, files, dropped) = if attachments_in.is_empty() {
+        (text.clone(), Vec::new(), Vec::new())
+    } else {
+        let stage_text = text.clone();
+        let staged = run_blocking_for(
+            "attachments",
+            std::time::Duration::from_secs(30),
+            move || {
+                attachments::stage_with_roots(&stage_text, &attachments_in, &roots, allow_any)
+            },
+        )
+        .await;
+        match staged {
+            Ok(staged) => staged,
+            Err(code) => {
+                log_line(&format!(
+                    "attachments: 暂存失败（HTTP {}）",
+                    code.as_u16()
+                ));
+                (
+                    text.clone(),
+                    Vec::new(),
+                    vec![format!("attachment processing failed ({})", code.as_u16())],
+                )
+            }
+        }
+    };
     let (mut text, mut staged) = (text, staged);
     if !dropped.is_empty() {
         // An attachment that could not be staged has no channel of its own: the

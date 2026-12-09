@@ -193,6 +193,20 @@ fn stage_local(
             path.display()
         ));
     }
+    // Check the size before reading: `std::fs::read` used to pull a 2 GB file
+    // into memory just to reject it for being over 20 MB. The post-read check
+    // stays for the file growing between the two calls.
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_RAW_BYTES as u64 => {
+            return Err(format!(
+                "{} is over {} MB",
+                path.display(),
+                MAX_RAW_BYTES / 1024 / 1024
+            ));
+        }
+        Ok(_) => {}
+        Err(err) => return Err(format!("cannot read {}: {err}", path.display())),
+    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) if bytes.len() <= MAX_RAW_BYTES => bytes,
         Ok(_) => {
