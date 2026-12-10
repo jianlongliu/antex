@@ -3703,8 +3703,13 @@ fn tokens_json(input: u32, output: u32) -> Value {
 /// Same shape, with the prompt-cache split Ante reports. `reasoning` stays 0:
 /// Ante has no such breakdown, and the client adds it into the TPS numerator —
 /// 0 is the honest value, not a missing one.
+///
+/// Ante's `input_tokens` already includes the tokens served from the prompt
+/// cache, while opencode's context meter adds `input + cache.read`. Passing the
+/// raw number makes the meter count the cached prefix twice: a 427k-token
+/// request with 425k cached showed as 85% of a 1M window instead of 43%.
 fn tokens_json_cached(input: u32, output: u32, cache_read: u32, cache_write: u32) -> Value {
-    json!({ "input": input, "output": output, "reasoning": 0,
+    json!({ "input": input.saturating_sub(cache_read), "output": output, "reasoning": 0,
             "cache": { "read": cache_read, "write": cache_write } })
 }
 
@@ -13534,6 +13539,17 @@ mod tests {
         assert_eq!(tokens["cache"]["write"], json!(7));
         assert_eq!(tokens["input"], json!(10));
         assert_eq!(tokens["output"], json!(20));
+    }
+
+    #[test]
+    fn cached_input_is_not_counted_twice() {
+        // Ante's input already includes the cached prefix; the client's context
+        // meter adds input + cache.read, so the shim must hand over the
+        // uncached part or the meter reads roughly double.
+        let tokens = usage_tokens_json(100, 10, Some(80), Some(5));
+        assert_eq!(tokens["input"], json!(20));
+        assert_eq!(tokens["cache"]["read"], json!(80));
+        assert_eq!(tokens["output"], json!(10));
     }
 
     #[test]
