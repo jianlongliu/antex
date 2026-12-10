@@ -791,7 +791,19 @@ fn load_pending(path: Option<&std::path::Path>) -> HashMap<String, Vec<Value>> {
     let Ok(bytes) = std::fs::read(path) else {
         return HashMap::new();
     };
-    let parsed: HashMap<String, Vec<Value>> = serde_json::from_slice(&bytes).unwrap_or_default();
+    let parsed: HashMap<String, Vec<Value>> = match serde_json::from_slice(&bytes) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            let bad = path.with_extension(format!("json.bad.{}", now_ms()));
+            let _ = std::fs::rename(path, &bad);
+            log_line(&format!(
+                "pending: {} 解析失败（{err}），已移到 {}",
+                path.display(),
+                bad.display()
+            ));
+            return HashMap::new();
+        }
+    };
     // Any turn that was live at the previous shutdown is gone with the old
     // process. Its accepted-but-unread prompts must come back as queued work,
     // not as "steer" (which would tell the next pump they were already handed
@@ -824,7 +836,11 @@ fn write_pending(
     }
     let bytes = serde_json::to_vec_pretty(queues)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
-    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("json.tmp.{}.{stamp}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
     #[cfg(unix)]
     {
@@ -2165,6 +2181,9 @@ struct Store {
     pending: Arc<Mutex<HashMap<String, Vec<Value>>>>,
     /// Where the hold queue is mirrored so a restart keeps queued prompts.
     pending_path: Option<std::path::PathBuf>,
+    /// Serializes `pending.json` writes. The queue lock is separate: a slow
+    /// disk must not block a prompt submission just because it wants to save.
+    pending_save: Arc<Mutex<()>>,
     /// Prompts Ante has taken but the model has not read yet, by session.
     /// `Evt::UserInput` only means Ante accepted the text — the fold happens at
     /// the *next* step — so `delivered` waits for that step. The client keeps
@@ -2241,6 +2260,7 @@ impl Store {
             handed: Arc::new(Mutex::new(Vec::new())),
             pending: Arc::new(Mutex::new(pending)),
             pending_path,
+            pending_save: Arc::new(Mutex::new(())),
             acked: Arc::new(Mutex::new(HashMap::new())),
             sent: Arc::new(Mutex::new(HashMap::new())),
             delivered: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -2532,12 +2552,30 @@ impl Store {
         let Some(path) = &self.pending_path else {
             return;
         };
-        let snapshot = self
+        // Serialize the whole snapshot+write: two handlers saving at once used
+        // to interleave writes to the same temp file, and the older snapshot
+        // could overwrite the newer one. The queue lock is released before the
+        // disk write so prompt submission never waits on it.
+        let _save = self
+            .pending_save
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut snapshot = self
             .pending
             .lock()
             .ok()
             .map(|queues| queues.clone())
             .unwrap_or_default();
+        // Inline files are base64 and can be tens of megabytes; the staged text
+        // already carries the @mention Ante needs. Keep the queue file textual
+        // and small.
+        for queue in snapshot.values_mut() {
+            for item in queue {
+                if let Some(payload) = item.get_mut("payload").and_then(Value::as_object_mut) {
+                    payload.insert("files".to_string(), json!([]));
+                }
+            }
+        }
         if let Err(err) = write_pending(path, &snapshot) {
             log_line(&format!("pending: 写入 {} 失败：{err}", path.display()));
         }
@@ -2647,11 +2685,15 @@ impl Store {
     }
 
     fn delivery(&self, session: &str, inbox_id: &str) -> Option<Value> {
-        let key = format!("{}\0{inbox_id}", self.canonical_session(session));
+        let canonical = self.canonical_session(session);
+        let mut keys = vec![format!("{canonical}\0{inbox_id}")];
+        if canonical != session {
+            keys.push(format!("{session}\0{inbox_id}"));
+        }
         self.deliveries
             .lock()
             .ok()
-            .and_then(|ledger| ledger.receipt(&key))
+            .and_then(|ledger| keys.iter().find_map(|key| ledger.receipt(key)))
     }
 
     fn remember_delivery(&self, session: &str, inbox_id: &str, mut item: Value) {
@@ -2770,7 +2812,8 @@ impl Store {
         item["delivery"] = json!("steer");
         let id = item["id"].as_str()?.to_string();
         let display = item["payload"]["text"].as_str().unwrap_or("").to_string();
-        let result = Some((id.clone(), self.sent_text(&id).unwrap_or(display)));
+        let staged = item["payload"]["staged_text"].as_str().map(str::to_string);
+        let result = Some((id.clone(), self.sent_text(&id).or(staged).unwrap_or(display)));
         drop(queues);
         self.save_pending();
         result
@@ -9744,7 +9787,13 @@ async fn session_prompt(
         "sessionID": id,
         "time": { "created": now_ms() },
         "type": "user",
-        "payload": { "text": text, "files": files, "agents": [], "skills": [] },
+        "payload": {
+            "text": text,
+            "staged_text": staged.clone(),
+            "files": files,
+            "agents": [],
+            "skills": [],
+        },
         "delivery": delivery,
     });
     store.publish_durable(
@@ -11440,6 +11489,44 @@ mod tests {
         assert_eq!(loaded["ses_a"][0]["id"], json!("msg_queued"));
         assert_eq!(loaded["ses_a"][0]["delivery"], json!("queue"));
         assert_eq!(loaded["ses_a"][0]["payload"]["text"], json!("queued text"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_saves_are_serialized_and_drop_inline_files() {
+        let dir = std::env::temp_dir().join(format!("antex-pending-save-{}", std::process::id()));
+        let path = dir.join("pending.json");
+        let mut store = Store::new();
+        store.pending_path = Some(path.clone());
+        {
+            let mut queues = store.pending.lock().unwrap();
+            let queue = queues.entry("ses_a".to_string()).or_default();
+            queue.push(json!({
+                "id": "msg_one", "sessionID": "ses_a", "delivery": "queue",
+                "time": { "created": 1 },
+                "payload": {
+                    "text": "one", "staged_text": "one @file",
+                    "files": [{ "data": "aGVsbG8=" }],
+                },
+            }));
+            queue.push(json!({
+                "id": "msg_two", "sessionID": "ses_a", "delivery": "queue",
+                "time": { "created": 2 },
+                "payload": { "text": "two", "staged_text": "two" },
+            }));
+        }
+        let a = store.clone();
+        let b = store.clone();
+        let first = std::thread::spawn(move || a.save_pending());
+        let second = std::thread::spawn(move || b.save_pending());
+        first.join().expect("first save");
+        second.join().expect("second save");
+        let loaded = load_pending(Some(&path));
+        let queue = &loaded["ses_a"];
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0]["payload"]["staged_text"], json!("one @file"));
+        assert_eq!(queue[0]["payload"]["files"], json!([]));
+        assert_eq!(queue[1]["payload"]["files"], json!([]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
