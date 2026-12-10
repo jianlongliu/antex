@@ -6325,17 +6325,22 @@ fn fs_entries(dir: &std::path::Path, limit: usize) -> Vec<Value> {
 /// One such call used to park a tokio worker; a handful of retries parked every
 /// worker and the whole shim stopped answering. Run each listing on the
 /// blocking pool, and claim the path first: while one listing is still stuck,
-/// retries for that same path answer empty instead of spawning more stuck
-/// threads. The claim is released by the guard when the blocking call returns
-/// (or panics); a call that never returns keeps the path claimed, which is the
-/// point.
+/// retries for that same path answer "busy" instead of spawning more stuck
+/// threads. The guard travels into the blocking thread, so the path stays
+/// claimed for as long as the kernel call needs — a retry storm cannot stack
+/// threads behind one stuck folder — and is released when that call finally
+/// returns (a permission granted, a mount back), without a restart.
 static FS_LIST_INFLIGHT: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
     std::sync::OnceLock::new();
 
-fn fs_list_claim(path: &str) -> bool {
+fn fs_list_claim(path: &str) -> Option<FsListClaim> {
     let inflight = FS_LIST_INFLIGHT.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
     let mut inflight = inflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    inflight.insert(path.to_string())
+    if inflight.insert(path.to_string()) {
+        Some(FsListClaim(path.to_string()))
+    } else {
+        None
+    }
 }
 
 struct FsListClaim(String);
@@ -6355,7 +6360,10 @@ const FS_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A stalled mount can park one blocking thread per path. Keep the listing
 /// category bounded so a pile of dead mounts cannot consume the shared blocking
-/// pool used by session replay and attachments.
+/// pool used by session replay and attachments. The slot bounds requests in
+/// flight, not threads: a request that times out answers the picker and returns
+/// its slot with the response, so one dead folder cannot drain the picker for
+/// every other folder.
 fn fs_list_slots() -> &'static Arc<tokio::sync::Semaphore> {
     static SLOTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
     SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
@@ -6780,6 +6788,55 @@ async fn session_revert_commit(State(store): State<Store>, Path(id): Path<String
         ),
     }
 }
+#[derive(Debug, PartialEq)]
+enum FsListFailure {
+    NoSlot,
+    Read(String),
+    Timeout,
+}
+
+/// One bounded listing: take a slot for this request, hand the path claim to the
+/// blocking thread, and answer within `limit`. A read that overruns `limit` is
+/// abandoned on purpose — the picker needs an answer, not a thread parked behind
+/// a permission prompt — and its slot goes back with the timeout so the rest of
+/// the picker keeps working.
+async fn fs_list_within<F>(
+    root: String,
+    claim: FsListClaim,
+    limit: std::time::Duration,
+    list: F,
+) -> Result<Vec<Value>, FsListFailure>
+where
+    F: FnOnce(&std::path::Path) -> Vec<Value> + Send + 'static,
+{
+    let slots = fs_list_slots().clone();
+    let permit = match tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        slots.acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => return Err(FsListFailure::NoSlot),
+        Err(_) => return Err(FsListFailure::NoSlot),
+    };
+    let _permit = permit;
+    let path = std::path::PathBuf::from(&root);
+    let listing = tokio::time::timeout(
+        limit,
+        tokio::task::spawn_blocking(move || {
+            let _claim = claim;
+            list(&path)
+        }),
+    )
+    .await;
+    match listing {
+        Ok(Ok(entries)) => Ok(entries),
+        Ok(Err(err)) => Err(FsListFailure::Read(err.to_string())),
+        Err(_) => Err(FsListFailure::Timeout),
+    }
+}
+
 async fn fs_list(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
@@ -6791,50 +6848,33 @@ async fn fs_list(
     // The picker retries the same directory while it is open. If the first read
     // is stuck in `read_dir`, do not stack more blocked threads behind it, and
     // do not pretend the folder is empty: an empty array is a valid listing.
-    if !fs_list_claim(&base) {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "message": format!("fs/list is busy reading {base}; retry") })),
-        )
-            .into_response();
-    }
-    let _claim = FsListClaim(base.clone());
-    let slots = fs_list_slots().clone();
-    let permit = match tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        slots.acquire_owned(),
-    )
-    .await
-    {
-        Ok(Ok(permit)) => permit,
-        Ok(Err(_)) => {
+    let claim = match fs_list_claim(&base) {
+        Some(claim) => claim,
+        None => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "message": "fs/list has no free blocking slot" })),
-            )
-                .into_response();
-        }
-        Err(_) => {
-            log_line("fs/list: 阻塞池配额已满，先拒绝");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "message": "fs/list has no free blocking slot" })),
+                Json(json!({ "message": format!("fs/list is busy reading {base}; retry") })),
             )
                 .into_response();
         }
     };
-    let root = base.clone();
-    let listing = tokio::time::timeout(
-        FS_LIST_TIMEOUT,
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            fs_entries(std::path::Path::new(&root), 500)
-        }),
-    )
+    let listing = fs_list_within(base.clone(), claim, FS_LIST_TIMEOUT, |path| {
+        fs_entries(path, 500)
+    })
     .await;
     match listing {
-        Ok(Ok(entries)) => Json(json!({ "location": location_for(&base), "data": entries })).into_response(),
-        Ok(Err(err)) => {
+        Ok(entries) => {
+            Json(json!({ "location": location_for(&base), "data": entries })).into_response()
+        }
+        Err(FsListFailure::NoSlot) => {
+            log_line("fs/list: 阻塞池配额已满，先拒绝");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "message": "fs/list has no free blocking slot" })),
+            )
+                .into_response()
+        }
+        Err(FsListFailure::Read(err)) => {
             log_line(&format!("fs/list: {base} 读取任务失败：{err}"));
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -6842,13 +6882,14 @@ async fn fs_list(
             )
                 .into_response()
         }
-        Err(_) => {
+        Err(FsListFailure::Timeout) => {
             log_line(&format!(
                 "fs/list: {base} 在 {}s 内没有返回，返回超时",
                 FS_LIST_TIMEOUT.as_secs()
             ));
-            // The claim is released when this function returns, so a later
-            // retry can start a new read; the old one keeps its blocking slot.
+            // The claim stays with the abandoned read, so retries answer "busy"
+            // instead of parking another thread on the same folder; the slot was
+            // returned above, so other folders keep listing.
             (
                 StatusCode::GATEWAY_TIMEOUT,
                 Json(json!({ "message": format!("fs/list timed out for {base}") })),
@@ -10963,6 +11004,60 @@ pub(crate) static ANTE_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new((
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fs_list_claim_is_exclusive_until_the_guard_drops() {
+        let path = format!("/tmp/antex-claim-test-{}", std::process::id());
+        let claim = fs_list_claim(&path).expect("first claim");
+        assert!(fs_list_claim(&path).is_none(), "a second read must wait");
+        drop(claim);
+        assert!(
+            fs_list_claim(&path).is_some(),
+            "the path frees after the read"
+        );
+    }
+
+    #[tokio::test]
+    async fn fs_list_timeout_keeps_the_path_claimed_but_returns_the_slot() {
+        let slow = format!("/tmp/antex-slow-{}", std::process::id());
+        let claim = fs_list_claim(&slow).expect("first claim");
+        let failed = fs_list_within(
+            slow.clone(),
+            claim,
+            std::time::Duration::from_millis(50),
+            |_| {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                Vec::new()
+            },
+        )
+        .await;
+        assert_eq!(failed, Err(FsListFailure::Timeout));
+
+        // The abandoned read still owns the path: retries must not stack.
+        assert!(
+            fs_list_claim(&slow).is_none(),
+            "a stuck read keeps its path claimed"
+        );
+
+        // Its slot came back with the timeout, so other folders still list.
+        let fast = format!("/tmp/antex-fast-{}", std::process::id());
+        let claim = fs_list_claim(&fast).expect("claim for another folder");
+        let listed = fs_list_within(
+            fast,
+            claim,
+            std::time::Duration::from_millis(500),
+            |_| Vec::new(),
+        )
+        .await;
+        assert_eq!(listed, Ok(Vec::new()));
+
+        // Once the stuck read returns, the path frees itself without a restart.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            fs_list_claim(&slow).is_some(),
+            "the path frees when the read returns"
+        );
+    }
 
     #[test]
     fn prompt_reaches_the_client_and_defaults_to_none() {
