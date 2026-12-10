@@ -6344,15 +6344,31 @@ impl Drop for FsListClaim {
     fn drop(&mut self) {
         let inflight =
             FS_LIST_INFLIGHT.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
-        if let Ok(mut inflight) = inflight.lock() {
-            inflight.remove(&self.0);
-        }
+        let mut inflight = inflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        inflight.remove(&self.0);
     }
 }
 
 /// A listing that takes longer than this is not going to make the picker feel
-/// responsive even if it does return; answer empty and let the path cool down.
+/// responsive even if it does return; answer a timeout, not an empty folder.
 const FS_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A stalled mount can park one blocking thread per path. Keep the listing
+/// category bounded so a pile of dead mounts cannot consume the shared blocking
+/// pool used by session replay and attachments.
+fn fs_list_slots() -> &'static Arc<tokio::sync::Semaphore> {
+    static SLOTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
+}
+
+/// The same bound for the other heavy reads (`events.jsonl`, session info,
+/// stats, delete, attachment staging). A timed-out blocking task keeps its
+/// permit until it actually returns, so a permanently stuck read can only ever
+/// consume a fixed number of slots.
+fn heavy_slots() -> &'static Arc<tokio::sync::Semaphore> {
+    static SLOTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(32)))
+}
 
 /// Reading a session's event log is synchronous and its size is unbounded. Ten
 /// clients opening one long transcript used to park every tokio worker in
@@ -6373,7 +6389,26 @@ async fn run_blocking_for<T: Send + 'static>(
     limit: std::time::Duration,
     task: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, StatusCode> {
-    match tokio::time::timeout(limit, tokio::task::spawn_blocking(task)).await {
+    let slots = heavy_slots().clone();
+    let permit = match tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        slots.acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        Err(_) => {
+            log_line(&format!("{label}: 阻塞池配额已满，先拒绝"));
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        task()
+    }))
+    .await
+    {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(err)) => {
             log_line(&format!("{label}: 阻塞任务失败：{err}"));
@@ -6747,42 +6782,80 @@ async fn session_revert_commit(State(store): State<Store>, Path(id): Path<String
 }
 async fn fs_list(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> Json<Value> {
+) -> Response {
     let base = params
         .get("path")
         .filter(|value| !value.is_empty())
         .cloned()
         .unwrap_or_else(|| default_directory().to_string());
     // The picker retries the same directory while it is open. If the first read
-    // is stuck in `read_dir`, do not stack more blocked threads behind it.
+    // is stuck in `read_dir`, do not stack more blocked threads behind it, and
+    // do not pretend the folder is empty: an empty array is a valid listing.
     if !fs_list_claim(&base) {
-        return Json(json!({ "location": location_for(&base), "data": [] }));
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "message": format!("fs/list is busy reading {base}; retry") })),
+        )
+            .into_response();
     }
+    let _claim = FsListClaim(base.clone());
+    let slots = fs_list_slots().clone();
+    let permit = match tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        slots.acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "message": "fs/list has no free blocking slot" })),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            log_line("fs/list: 阻塞池配额已满，先拒绝");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "message": "fs/list has no free blocking slot" })),
+            )
+                .into_response();
+        }
+    };
     let root = base.clone();
-    let claim = FsListClaim(base.clone());
     let listing = tokio::time::timeout(
         FS_LIST_TIMEOUT,
         tokio::task::spawn_blocking(move || {
-            let _claim = claim;
+            let _permit = permit;
             fs_entries(std::path::Path::new(&root), 500)
         }),
     )
     .await;
-    let listing = match listing {
-        Ok(Ok(entries)) => entries,
+    match listing {
+        Ok(Ok(entries)) => Json(json!({ "location": location_for(&base), "data": entries })).into_response(),
         Ok(Err(err)) => {
             log_line(&format!("fs/list: {base} 读取任务失败：{err}"));
-            Vec::new()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "message": format!("fs/list failed for {base}") })),
+            )
+                .into_response()
         }
         Err(_) => {
             log_line(&format!(
-                "fs/list: {base} 在 {}s 内没有返回，先返回空列表",
+                "fs/list: {base} 在 {}s 内没有返回，返回超时",
                 FS_LIST_TIMEOUT.as_secs()
             ));
-            Vec::new()
+            // The claim is released when this function returns, so a later
+            // retry can start a new read; the old one keeps its blocking slot.
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(json!({ "message": format!("fs/list timed out for {base}") })),
+            )
+                .into_response()
         }
-    };
-    Json(json!({ "location": location_for(&base), "data": listing }))
+    }
 }
 
 fn upload_path_allowed(path: &std::path::Path) -> bool {
