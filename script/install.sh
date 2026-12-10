@@ -85,8 +85,22 @@ case "$installer" in
         need tar
         install -d "$HOME/.local/bin"
         tar -xzf "$tmp/$asset" -C "$tmp"
-        install -m 755 "$tmp/antex-$ver-macos-arm64/bin/"* "$HOME/.local/bin/"
+        # Install the two binaries explicitly: `bin/*` would dereference the
+        # opencode2 symlink into a full-size copy.
+        install -m 755 "$tmp/antex-$ver-macos-arm64/bin/antex" \
+            "$tmp/antex-$ver-macos-arm64/bin/antex-tui" "$HOME/.local/bin/"
+        ln -sfn antex-tui "$HOME/.local/bin/opencode2"
         xattr -c "$HOME/.local/bin/antex" 2>/dev/null || true
+        # Folder-access grants (Documents/Desktop/Downloads) are keyed to the
+        # code signature. CI builds are ad-hoc signed, so every upgrade counts
+        # as a new program; re-signing with a local identity keeps the
+        # designated requirement stable across upgrades.
+        if [ -n "${ANTEX_SIGN_IDENTITY:-}" ]; then
+            command -v codesign >/dev/null 2>&1 || die "ANTEX_SIGN_IDENTITY is set but codesign is missing"
+            codesign --force --sign "$ANTEX_SIGN_IDENTITY" \
+                --identifier dev.jianl.antex "$HOME/.local/bin/antex"
+            echo "signed with $ANTEX_SIGN_IDENTITY"
+        fi
         echo "installed to $HOME/.local/bin"
         case ":$PATH:" in
             *":$HOME/.local/bin:"*) ;;

@@ -227,11 +227,20 @@ This installs `antex`, `antex-tui` and `opencode2` into `/usr/bin`.
 ```sh
 curl -LO https://github.com/jianlongliu/antex/releases/download/v<version>/antex-<version>-macos-arm64.tar.gz
 tar -xzf antex-<version>-macos-arm64.tar.gz
-install -m 755 antex-<version>-macos-arm64/bin/* ~/.local/bin/
+install -m 755 antex-<version>-macos-arm64/bin/antex antex-<version>-macos-arm64/bin/antex-tui ~/.local/bin/
+ln -sfn antex-tui ~/.local/bin/opencode2
 xattr -c ~/.local/bin/antex          # macOS may SIGKILL a copied binary otherwise
 ```
 
 `~/.local/bin` is not on `PATH` by default on macOS — either add it or call `~/.local/bin/antex` directly.
+
+Folder-access grants (Documents, Desktop, Downloads) are bound to the binary's code signature. CI builds are ad-hoc signed, so every upgrade counts as a new program and macOS asks again. With a local code-signing identity, re-sign after installing and the designated requirement stays stable across upgrades:
+
+```sh
+codesign --force --sign '<identity>' --identifier dev.jianl.antex ~/.local/bin/antex
+```
+
+`script/install.sh` re-signs automatically when `ANTEX_SIGN_IDENTITY` is set.
 
 ### From source
 
@@ -264,11 +273,20 @@ pkexec pacman -U antex-<版本>-1-x86_64.pkg.tar.zst
 ```sh
 curl -LO https://github.com/jianlongliu/antex/releases/download/v<版本>/antex-<版本>-macos-arm64.tar.gz
 tar -xzf antex-<版本>-macos-arm64.tar.gz
-install -m 755 antex-<版本>-macos-arm64/bin/* ~/.local/bin/
+install -m 755 antex-<版本>-macos-arm64/bin/antex antex-<版本>-macos-arm64/bin/antex-tui ~/.local/bin/
+ln -sfn antex-tui ~/.local/bin/opencode2
 xattr -c ~/.local/bin/antex          # 不清理的话 macOS 可能直接 SIGKILL 掉拷贝过的二进制
 ```
 
 macOS 默认 `PATH` 不含 `~/.local/bin`——要么加进去，要么直接写全路径 `~/.local/bin/antex`。
+
+「文稿 / 桌面 / 下载」的访问授权绑在二进制的代码签名上。CI 产物是 adhoc 签名，每升一次级都会被系统当成新程序、重新询问。本机若有自己的代码签名身份，装完重签一次，designated requirement 就不会随版本变化：
+
+```sh
+codesign --force --sign '<身份>' --identifier dev.jianl.antex ~/.local/bin/antex
+```
+
+`script/install.sh` 在设置了 `ANTEX_SIGN_IDENTITY` 时会自动重签。
 
 ### 从源码
 
@@ -423,11 +441,12 @@ pkexec pacman -U antex-<new-version>-1-x86_64.pkg.tar.zst
 # macOS
 curl -LO https://github.com/jianlongliu/antex/releases/download/v<new-version>/antex-<new-version>-macos-arm64.tar.gz
 tar -xzf antex-<new-version>-macos-arm64.tar.gz
-install -m 755 antex-<new-version>-macos-arm64/bin/* ~/.local/bin/
+install -m 755 antex-<new-version>-macos-arm64/bin/antex antex-<new-version>-macos-arm64/bin/antex-tui ~/.local/bin/
+ln -sfn antex-tui ~/.local/bin/opencode2
 xattr -c ~/.local/bin/antex
 ```
 
-An already-running `antex` keeps the old binary — **restart it** to pick up a new one.
+An already-running `antex` keeps the old binary — **restart it** to pick up a new one. If you sign locally, re-sign after installing (see [macOS install](#macos-apple-silicon)).
 
 ### Release channels
 
@@ -454,11 +473,12 @@ pkexec pacman -U antex-<新版本>-1-x86_64.pkg.tar.zst
 # macOS
 curl -LO https://github.com/jianlongliu/antex/releases/download/v<新版本>/antex-<新版本>-macos-arm64.tar.gz
 tar -xzf antex-<新版本>-macos-arm64.tar.gz
-install -m 755 antex-<新版本>-macos-arm64/bin/* ~/.local/bin/
+install -m 755 antex-<新版本>-macos-arm64/bin/antex antex-<新版本>-macos-arm64/bin/antex-tui ~/.local/bin/
+ln -sfn antex-tui ~/.local/bin/opencode2
 xattr -c ~/.local/bin/antex
 ```
 
-**在跑的 `antex` 不会自己换二进制**——装完要重开。
+**在跑的 `antex` 不会自己换二进制**——装完要重开。本机签过名的，装完再重签一次（见 [macOS 安装](#macosapple-silicon)）。
 
 ### 两个通道
 
