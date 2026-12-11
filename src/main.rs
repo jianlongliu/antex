@@ -8649,15 +8649,29 @@ fn replay_session(id: &str, handed: &[(String, String)]) -> Vec<Value> {
                 // mention per pasted image — with whatever Ante loaded for that
                 // mention appended, hence the same comparison the ack uses.
                 let expanded = attachments::strip_expansion(&recorded);
-                let id = handed
-                    .iter()
-                    .find(|(staged, id)| {
-                        !claimed.contains(id)
-                            && (staged == &recorded || staged == &expanded || expanded.starts_with(staged.as_str()))
-                    })
-                    .map(|(_, id)| {
+                // Exact matches go first. The prefix comparison exists only for a
+                // staged text Ante expanded with the mentions it loaded; used as a
+                // free-for-all it lets a short prompt claim a longer one, and the
+                // longer one's id is gone by the time its own row is written
+                // ("提交" took the row of an older "提交和推送").
+                let pick = |exact: bool| {
+                    handed
+                        .iter()
+                        .find(|(staged, id)| {
+                            !claimed.contains(id)
+                                && if exact {
+                                    staged == &recorded || staged == &expanded
+                                } else {
+                                    !staged.is_empty() && expanded.starts_with(staged.as_str())
+                                }
+                        })
+                        .map(|(_, id)| id.clone())
+                };
+                let id = pick(true)
+                    .or_else(|| pick(false))
+                    .map(|id| {
                         claimed.insert(id.clone());
-                        id.clone()
+                        id
                     })
                     .unwrap_or_else(|| log_id.clone());
                 // The transcript wants the message back, with the images.
@@ -13491,6 +13505,49 @@ mod tests {
     /// A cancelled turn can end with only a `Thinking` block. The transcript
     /// read must mark that row as interrupted instead of letting a half-sentence
     /// look like a complete assistant answer.
+    #[test]
+    fn a_short_prompt_does_not_claim_a_longer_one() {
+        // "提交" is a prefix of "提交和推送", and the ledger's order is a hash
+        // map's. The prefix rule is for a staged text Ante expanded with loaded
+        // mentions; without the exact pass first, the short prompt claims the
+        // longer row's id and the longer row falls back to a log id.
+        let dir = std::env::temp_dir().join(format!("antex-prefix-replay-{}", std::process::id()));
+        let archive = "ses_prefix_replay";
+        let sessions = dir.join("sessions").join(archive);
+        std::fs::create_dir_all(&sessions).expect("temp session dir");
+        let events = [
+            json!({"timestamp":"2026-12-10T12:20:00Z","id":"evt_1","parent":"op_long","event":{"UserInput":"提交和推送"}}),
+            json!({"timestamp":"2026-12-10T12:21:00Z","id":"evt_2","parent":"op_short","event":{"UserInput":"提交"}}),
+        ];
+        let body: String = events.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(sessions.join("events.jsonl"), body).expect("write log");
+
+        let _guard = ANTE_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+        let handed = vec![
+            ("提交".to_string(), "msg_short".to_string()),
+            ("提交和推送".to_string(), "msg_long".to_string()),
+        ];
+        let rows = replay_session(archive, &handed);
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        let ids: Vec<String> = rows
+            .iter()
+            .filter(|row| row["type"] == json!("user"))
+            .map(|row| row["id"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(ids, vec!["msg_long".to_string(), "msg_short".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_interrupted_turn_reads_back_with_an_error() {
         let dir = std::env::temp_dir().join(format!("antex-interrupted-replay-{}", std::process::id()));
