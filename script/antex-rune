@@ -1,0 +1,185 @@
+#!/bin/sh
+# antex-rune — launch OpenCode (Rune) against an antex server.
+#
+# The launcher is stateless: it starts or attaches to the antex service, then
+# hands Rune a server URL. It never proxies protocol and never keeps session
+# state.
+#
+#   antex-rune                 local persistent service on 42100
+#   antex-rune 43100           a temporary shim on 43100
+#   antex-rune http://host:42100
+#   antex-rune URL -- <rune args>
+#
+# Environment:
+#   ANTEX_RUNE_APP      path to "OpenCode (Rune).app" (macOS)
+#   ANTEX_RUNE_BIN      path to the Rune executable (all platforms; wins over APP)
+#   ANTEX_SERVICE_LABEL launchd label for the local service
+#                       (default: dev.jianl.antex)
+
+set -eu
+
+SERVER_PORT=42100
+SERVICE_LABEL=${ANTEX_SERVICE_LABEL:-dev.jianl.antex}
+URL=
+RUNNING_HINT=
+
+usage() {
+    cat <<EOF
+antex-rune — launch OpenCode (Rune) against an antex server
+
+USAGE
+  antex-rune                     Connect to the local 42100 service
+  antex-rune PORT                Connect to a temporary shim on PORT
+  antex-rune URL                 Connect to a remote antex
+  antex-rune URL -- RUNE_ARGS    Pass remaining arguments to Rune
+
+Rune's own Settings → Servers can save and switch remote servers while it is
+running; --server only takes effect on a fresh launch. The launcher always
+passes --no-local-server so Rune never starts its own opencode sidecar.
+
+ENVIRONMENT
+  ANTEX_RUNE_APP      Path to "OpenCode (Rune).app" (macOS)
+  ANTEX_RUNE_BIN      Path to the Rune executable (wins over ANTEX_RUNE_APP)
+  ANTEX_SERVICE_LABEL launchd label for the local service
+                      (default: dev.jianl.antex)
+EOF
+}
+
+fail() {
+    echo "antex-rune: $*" >&2
+    exit 1
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            fail "unknown option: $1 (use --help)"
+            ;;
+        *)
+            [ -z "$URL" ] || fail "only one URL or port may be given"
+            URL=$1
+            shift
+            ;;
+    esac
+done
+
+case "$URL" in
+    "")
+        URL="http://127.0.0.1:$SERVER_PORT"
+        ;;
+    *://*)
+        ;;
+    *[!0-9]*)
+        URL="http://$URL"
+        ;;
+    *)
+        URL="http://127.0.0.1:$URL"
+        ;;
+esac
+URL=${URL%/}
+
+probe() {
+    curl -fsS --max-time 1 "$1/api/info" >/dev/null 2>&1
+}
+
+is_local_default() {
+    case "$URL" in
+        "http://127.0.0.1:$SERVER_PORT"|"http://localhost:$SERVER_PORT") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+start_local_service() {
+    if command -v launchctl >/dev/null 2>&1; then
+        if launchctl print "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1; then
+            launchctl kickstart -k "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1 || true
+        elif [ -f "$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist" ]; then
+            launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist" >/dev/null 2>&1 || true
+        else
+            return 1
+        fi
+    elif command -v systemctl >/dev/null 2>&1; then
+        systemctl --user start antex.service >/dev/null 2>&1 || return 1
+    else
+        return 1
+    fi
+
+    i=0
+    while [ "$i" -lt 40 ]; do
+        probe "$URL" && return 0
+        sleep 0.25
+        i=$((i + 1))
+    done
+    return 1
+}
+
+if is_local_default && ! probe "$URL"; then
+    echo "antex-rune: local antex is not up; starting the 42100 service..." >&2
+    if ! start_local_service; then
+        fail "local antex did not come up. Start it manually with: antex serve 42100"
+    fi
+fi
+
+run_rune() {
+    if [ -n "${ANTEX_RUNE_BIN:-}" ]; then
+        OPENCODE_NO_LOCAL_SERVER=1 exec "$ANTEX_RUNE_BIN" --server "$URL" --no-local-server "$@"
+    fi
+
+    case "$(uname -s)" in
+        Darwin)
+            app=${ANTEX_RUNE_APP:-}
+            if [ -z "$app" ]; then
+                for candidate in "/Applications/OpenCode (Rune).app" "$HOME/Applications/OpenCode (Rune).app"; do
+                    if [ -d "$candidate" ]; then
+                        app=$candidate
+                        break
+                    fi
+                done
+            fi
+            [ -n "$app" ] || fail "cannot find OpenCode (Rune).app; set ANTEX_RUNE_APP"
+            if pgrep -f "OpenCode (Rune).app/Contents/MacOS/opencode-desktop" >/dev/null 2>&1; then
+                echo "antex-rune: Rune is already running; --server only applies to a fresh launch." >&2
+                echo "antex-rune: use Settings → Servers in Rune to switch servers." >&2
+                exec open -a "$app" "$@"
+            fi
+            exec open -a "$app" --args --server "$URL" --no-local-server "$@"
+            ;;
+        *)
+            bin=${ANTEX_RUNE_BIN:-}
+            if [ -z "$bin" ]; then
+                for candidate in opencode-desktop opencode-rune; do
+                    if command -v "$candidate" >/dev/null 2>&1; then
+                        bin=$(command -v "$candidate")
+                        break
+                    fi
+                done
+            fi
+            if [ -z "$bin" ]; then
+                for candidate in \
+                    "$HOME/Applications/OpenCode"*.AppImage \
+                    "$HOME/Applications/OpenCode Rune"*.AppImage \
+                    "$HOME/.local/bin/opencode-desktop" \
+                    "$HOME/.local/bin/opencode-rune" \
+                    "/usr/bin/opencode-desktop" \
+                    "/usr/bin/opencode-rune"; do
+                    if [ -x "$candidate" ]; then
+                        bin=$candidate
+                        break
+                    fi
+                done
+            fi
+            [ -n "$bin" ] || fail "cannot find the Rune executable; set ANTEX_RUNE_BIN"
+            OPENCODE_NO_LOCAL_SERVER=1 exec "$bin" --server "$URL" --no-local-server "$@"
+            ;;
+    esac
+}
+
+run_rune "$@"

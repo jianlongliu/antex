@@ -1,0 +1,64 @@
+# 只出 Arch 包 artifact：不 tag、不建 Release、不碰版本线。
+#
+# 触发：Actions 页面 Run workflow，或
+#   gh workflow run package.yml --ref <branch>
+#
+# 包版本会带上提交号（2026.12.11rc2.git.<sha>），避免 artifact 看起来像正式 rc2。
+name: package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备当前 ref 的本地源
+        run: |
+          short=$(git rev-parse --short=7 HEAD)
+          mkdir -p build
+          cp PKGBUILD build/
+          sed -i "s/^pkgver=.*/pkgver=2026.12.11rc2.git.${short}/" build/PKGBUILD
+          # PKGBUILD 默认按 tag 拉源码；这里改成当前 checkout 的本地分支，
+          # 让 artifact 编的是这次提交，而不是旧的 v2026.12.11rc2。
+          git clone --no-hardlinks "$GITHUB_WORKSPACE" build/antex
+          git -C build/antex checkout -B package-src "$GITHUB_SHA"
+
+      # runner 根盘只有 ~14GB；base-devel + rust + bun + 1797 个前端包约 10GB。
+      - name: 腾磁盘（镜像预装的工具链用不到）
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift /usr/local/.ghcup || true
+          sudo docker image prune -af --filter "until=1h" || true
+          df -h /
+
+      - name: 在 Arch 容器里 makepkg
+        run: |
+          docker run --rm -v "$PWD/build":/build -w /build archlinux:latest \
+            bash -euxo pipefail -c '
+              pacman -Syu --noconfirm --needed base-devel rust bun git
+              useradd -m builder
+              sed "s|^#\?PACKAGER=.*|PACKAGER=\"Jianlong Liu <jianlongliu@hotmail.com>\"|" \
+                /etc/makepkg.conf > /build/makepkg.conf
+              chown -R builder /build
+              su builder -c "ANTEX_SRC=git+file:///build/antex#branch=package-src makepkg --config /build/makepkg.conf -f --noconfirm"
+            '
+          ls -l build/*.pkg.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-pkg
+          path: build/*.pkg.tar.zst
+          if-no-files-found: error

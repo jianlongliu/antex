@@ -29,6 +29,7 @@ Interface, theme and keybindings come from OpenTUI; the phone runs the official 
 | English | 中文 |
 | --- | --- |
 | [What it is](#what-it-is) | [这是什么](#%E8%BF%99%E6%98%AF%E4%BB%80%E4%B9%88) |
+| [Multi-client architecture](#multi-client-architecture) | [多客户端架构](#multi-client-architecture) |
 | [Features](#features) | [功能](#%E5%8A%9F%E8%83%BD) |
 | [Mobile](#mobile--%E6%89%8B%E6%9C%BA) | [手机](#mobile--%E6%89%8B%E6%9C%BA) |
 | [Privacy and telemetry](#privacy-and-telemetry) | [隐私与遥测](#%E9%9A%90%E7%A7%81%E4%B8%8E%E9%81%A5%E6%B5%8B) |
@@ -75,6 +76,96 @@ Ante（你自己装的：官方脚本装、`ante update` 升级）
 
 **Ante 不在本仓库里，也不用管它**——你装你的、它更它的，垫片按它的协议趴在上面。
 唯一耦合点是协议：若 Ante 升级改了协议，通常只动 `Cargo.toml` 里的 `ante-sdk` 版本 + `cargo build`。
+
+## Multi-client architecture
+
+The shim is one state owner with three clients at its edge. **`core` owns every shared
+session, turn, transcript, inbox, approval and event; `adapters/*` only translate the wire
+shape and launch the client.** A client can be deleted without touching the other two.
+
+```text
+                         +--------------------------------------+
+                         |               clients                |
+                         |    OpenTUI        Android      Rune  |
+                         +------+--------------+----------+-----+
+                                |              |          |
+                             HTTP/SSE       HTTP/SSE   HTTP/SSE
+                                |              |          |
+                         +------v--------------v----------v-----+
+                         |            adapters/*                |
+                         |  tui / android / rune                |
+                         |  wire shape · launch · capability    |
+                         |  stateless: no session or queue copy |
+                         +------------------+-------------------+
+                                            |
+                                     core commands
+                                            |
+                         +------------------v-------------------+
+                         |                core                  |
+                         |  session · turn · transcript         |
+                         |  inbox · approval · event bus        |
+                         |  delivery ledger · runtime registry  |
+                         |  the only owner of shared state      |
+                         +------------------+-------------------+
+                                            |
+                                     Op / Evt
+                                            |
+                         +------------------v-------------------+
+                         |             ante/ driver             |
+                         |  connect · pump · runtime · repair   |
+                         +------------------+-------------------+
+                                            |
+                                         stdio
+                                            |
+                         +------------------v-------------------+
+                         |         ante serve --stdio           |
+                         |  one child per live session runtime  |
+                         +--------------------------------------+
+```
+
+```text
+request:  client -> adapter -> core -> ante/ driver -> ante serve --stdio
+events:   ante serve --stdio -> ante/ driver -> core -> event bus
+                            -> adapter -> SSE -> subscribed clients
+```
+
+- **`core`** is the only place that owns shared state. It knows no client name and no wire route.
+- **`adapters/*`** are stateless edge translators: wire DTOs, client launch and capability
+  declaration. They never keep a second session, queue or transcript.
+- **`features/*`** hold optional opencode features (`fs/read`, `vcs`, `worktree`, `pty`,
+  `artifacts`). They are exposed by capability; any shared state they create is still owned by
+  `core`.
+- **`protocol/`** holds the shared opencode v2 DTOs and event projection used by all clients.
+
+Deleting one adapter means deleting its directory, its registration line and its contract
+fixture. Core tests stay green and the other clients are unchanged.
+
+Ante is not an HTTP upstream: the SDK spawns `ante serve --stdio`, and the driver speaks
+`Op` / `Evt` over stdio. One child runs per live session runtime.
+
+Rune's launcher is `script/antex-rune`: no argument attaches to the local `42100` service, a
+port or URL targets another server, and it always passes `--no-local-server` so Rune never
+starts its own opencode sidecar. On Windows, `script/antex-rune.ps1` / `.cmd` does the
+remote-only version. The launcher holds no state.
+
+The tree is still `src/main.rs`-centric while the split lands; **new client-specific code goes
+in `adapters/*`**, and new shared behavior goes in `core` — never `if rune` / `if android` in
+the core.
+
+同一套状态核心，三个客户端只是边缘适配器。**共享的会话、回合、转录、收件箱、审批和事件
+只有 `core` 一份；`adapters/*` 只做 wire 翻译和启动，不持有第二份状态。**删掉一个客户端
+不应该动到另外两个，也不应该让 core 测试变红。
+
+- 请求上行：`client -> adapter -> core -> ante/ driver -> ante serve --stdio`
+- 事件下行：`ante serve --stdio -> ante/ driver -> core -> event bus -> adapter -> SSE -> client`
+- 允许的差异只有四类：wire 形状、capability、启动方式、纯 UI。
+- 客户端专属功能只允许是 opencode 功能，放 `features/*`，用 capability 暴露；它产生的
+  共享状态仍归 `core`。
+- 删除验收：删掉一个 adapter 的目录、注册行和契约 fixture，core 测试全绿，另外两个客户端
+  行为不变。
+
+当前 `src/main.rs` 仍是主要落点；新的客户端专属代码直接进 `adapters/*`，新的共享行为进
+`core`，不要在核心层写 `if rune` / `if android`。
 
 ---
 
@@ -220,7 +311,7 @@ Download the package from [Releases](https://github.com/jianlongliu/antex/releas
 pkexec pacman -U antex-<version>-1-x86_64.pkg.tar.zst
 ```
 
-This installs `antex`, `antex-tui` and `opencode2` into `/usr/bin`.
+This installs `antex`, `antex-tui`, `opencode2` and `antex-rune` into `/usr/bin`.
 
 ### macOS (Apple Silicon)
 
@@ -266,7 +357,7 @@ curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/ins
 pkexec pacman -U antex-<版本>-1-x86_64.pkg.tar.zst
 ```
 
-包装到 `/usr/bin`，含 `antex`、`antex-tui`、`opencode2` 三个文件。
+包装到 `/usr/bin`，含 `antex`、`antex-tui`、`opencode2`、`antex-rune` 四个文件。
 
 ### macOS（Apple Silicon）
 
@@ -706,6 +797,7 @@ Documentation is split by subject:
 | [`docs/implementation.md`](docs/implementation.md) | Implementation checklist (each item measured) · approval flow · debug switches · release history |
 | [`docs/pitfalls.md`](docs/pitfalls.md) | Honest list of traps · v2 API conventions and event names · Herdr integration · authoritative sources |
 | [`docs/client-patches.md`](docs/client-patches.md) | Every client patch · what was removed from the UI and why · following upstream |
+| [`docs/rune.md`](docs/rune.md) | Rune desktop: launcher, support matrix, capabilities |
 
 ## 目录结构
 
@@ -730,6 +822,7 @@ docs/                细节分册（见下表）
 | [`docs/implementation.md`](docs/implementation.md) | 实现清单（逐条实测）· 审批 · 排错开关 · 发版记录 |
 | [`docs/pitfalls.md`](docs/pitfalls.md) | 关键坑 · v2 API 约定与事件名 · Herdr 集成 · 权威出处 |
 | [`docs/client-patches.md`](docs/client-patches.md) | 客户端补丁清单 · 屏蔽做不了的入口 · 跟上游的步骤 |
+| [`docs/rune.md`](docs/rune.md) | Rune 桌面端：启动器、支持矩阵、capability |
 
 ---
 

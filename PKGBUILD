@@ -18,7 +18,7 @@ arch=('x86_64')
 url="https://github.com/jianlongliu/antex"
 # 仓库根有 LICENSE（MIT）。vendor/opencode 是上游的 MIT，各是各的。
 license=('MIT')
-depends=()
+depends=('curl')
 # 后端本体不在任何仓库（官方脚本装到 ~/.ante/bin），只能声明成可选依赖。
 optdepends=('ante: the agent backend this TUI talks to (installed by its own installer)')
 makedepends=('rust' 'bun' 'git')
@@ -58,6 +58,10 @@ package() {
     vendor/opencode/packages/cli/dist/cli-linux-x64/bin/opencode \
     "$pkgdir/usr/bin/antex-tui"
   ln -s antex-tui "$pkgdir/usr/bin/opencode2"
+  # Remote/local launcher for the third-party OpenCode (Rune) desktop app.
+  # Rune itself is not bundled; point ANTEX_RUNE_BIN at its AppImage/binary
+  # when it is not on PATH.
+  install -Dm755 script/antex-rune "$pkgdir/usr/bin/antex-rune"
   # User-level unit for the phone/web endpoint. Not enabled by the package;
   # `systemctl --user enable --now antex.service` turns it on.
   install -Dm644 packaging/antex.service \

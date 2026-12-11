@@ -42,6 +42,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+/// Client adapters: stateless wire and launch profiles composed onto the core.
+mod adapters;
+/// Optional opencode features shared by clients.
+mod features;
 /// Pasted images: opencode's inline `data:` URL → Ante's `@path` mention.
 mod attachments;
 /// `/connect`: Ante's provider sign-in, served as opencode integrations.
@@ -6246,6 +6250,29 @@ fn info_urls(headers: &HeaderMap) -> Vec<String> {
     urls
 }
 
+/// What this server can actually do, for clients that negotiate instead of
+/// probing every route. Keep the keys stable and truthful: an installed client
+/// may cache them, and a false capability is better than an empty panel that
+/// looks like real data.
+fn capabilities() -> Value {
+    json!({
+        // Ante has no PTY; the shell route is one-shot and the terminal panel
+        // stays empty.
+        "persistentPty": false,
+        "worktree": false,
+        "vcs": false,
+        "artifacts": false,
+        "media": false,
+        "jobs": false,
+        "automations": false,
+        "fsRead": true,
+        "fsWrite": true,
+        "inbox": true,
+        "forms": true,
+        "permissions": true,
+    })
+}
+
 async fn health(State(store): State<Store>, headers: HeaderMap) -> Json<Value> {
     let shared = store.ante.link();
     let mut runtimes = Vec::new();
@@ -6289,6 +6316,7 @@ async fn health(State(store): State<Store>, headers: HeaderMap) -> Json<Value> {
         // client's own version here told the user nothing about either end.
         "version": ANTE_VERSION.get().map(String::as_str).unwrap_or("unknown"),
         "antex": ANTEX_VERSION,
+        "capabilities": capabilities(),
         "pid": std::process::id(),
         "urls": info_urls(&headers),
         "paths": { "tmp": std::env::temp_dir().to_string_lossy() },
@@ -10900,7 +10928,9 @@ async fn main() {
         .route("/api/session/{id}/view", post(no_content))
         .route("/api/event", get(events))
         .merge(push::router())
-        .fallback(fallback)
+        .fallback(fallback);
+    let app = features::fs::routes(app);
+    let app = adapters::rune::routes(app)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(axum::middleware::from_fn(require_auth))
         .layer(axum::middleware::from_fn(log_request))
@@ -13816,6 +13846,22 @@ mod tests {
             urls.iter().any(|url| url == "https://10.0.0.5:42100"),
             "{urls:?}"
         );
+    }
+
+    #[test]
+    fn info_advertises_only_the_capabilities_it_has() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let store = Store::new();
+        let answer = runtime.block_on(health(State(store), HeaderMap::new()));
+        assert_eq!(answer.0["capabilities"]["persistentPty"], json!(false));
+        assert_eq!(answer.0["capabilities"]["worktree"], json!(false));
+        assert_eq!(answer.0["capabilities"]["vcs"], json!(false));
+        assert_eq!(answer.0["capabilities"]["fsRead"], json!(true));
+        assert_eq!(answer.0["capabilities"]["inbox"], json!(true));
+        assert_eq!(answer.0["capabilities"]["forms"], json!(true));
     }
 
     #[test]
