@@ -11024,6 +11024,10 @@ async fn fallback(req: axum::extract::Request) -> Response {
 }
 
 #[cfg(test)]
+/// Serializes the tests that swap `ANTE_HOME`. They keep their temp homes after
+/// the test ends: `ante_home()` is process-global, so a parallel test can stage a
+/// file into whichever home is current, and deleting it would pull that file out
+/// from under the other test.
 pub(crate) static ANTE_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
@@ -11213,7 +11217,7 @@ mod tests {
         }
 
         assert_eq!(hint.as_deref(), Some("antex --session ses_archive_hint"));
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -11682,7 +11686,7 @@ mod tests {
         assert_eq!(loaded["ses_a"][0]["id"], json!("msg_queued"));
         assert_eq!(loaded["ses_a"][0]["delivery"], json!("queue"));
         assert_eq!(loaded["ses_a"][0]["payload"]["text"], json!("queued text"));
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -11720,7 +11724,7 @@ mod tests {
         assert_eq!(queue[0]["payload"]["staged_text"], json!("one @file"));
         assert_eq!(queue[0]["payload"]["files"], json!([]));
         assert_eq!(queue[1]["payload"]["files"], json!([]));
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -11914,7 +11918,7 @@ mod tests {
 
         assert_eq!(stored.as_deref(), Some("ses_client_sidecar"));
         assert_eq!(indexed.as_deref(), Some(archive));
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -11953,7 +11957,7 @@ mod tests {
         assert_eq!(resolved_after.as_deref(), Some(archive));
         assert_eq!(public_after, client);
         assert_eq!(sidecar.as_deref(), Some(client), "the list backfills the sidecar");
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -11991,7 +11995,7 @@ mod tests {
         assert_eq!(public, client);
         assert_eq!(hydrated.as_deref(), Some(archive));
         assert_eq!(canonical, client, "both spellings share one runtime key");
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -12026,7 +12030,7 @@ mod tests {
             map.get("ses_client_pending_b").map(String::as_str),
             Some(archive_b)
         );
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -12050,7 +12054,7 @@ mod tests {
         }
 
         assert_eq!(after, raw, "a typo must not erase the other pairs");
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -12313,7 +12317,7 @@ mod tests {
         assert_eq!(info["id"], json!(client));
         assert_eq!(restored.0, client);
         assert_eq!(restored.1.as_deref(), Some(archive));
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -12337,7 +12341,7 @@ mod tests {
 
         assert_eq!(stored.as_deref(), Some("ses_client_first"));
         assert_eq!(public, "ses_client_first");
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -12383,7 +12387,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir().join(format!("antex-handed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+
         std::fs::create_dir_all(dir.join("sessions").join("ses_archive")).unwrap();
         let previous = std::env::var_os("ANTE_HOME");
         // SAFETY: this test owns the variable for its duration; see the lock note.
@@ -12415,7 +12419,7 @@ mod tests {
             Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
             None => unsafe { std::env::remove_var("ANTE_HOME") },
         }
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -13269,7 +13273,7 @@ mod tests {
             Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
             None => unsafe { std::env::remove_var("ANTE_HOME") },
         }
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     /// Session ids are a single path component; the transcript routes must not
@@ -13332,7 +13336,7 @@ mod tests {
             Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
             None => unsafe { std::env::remove_var("ANTE_HOME") },
         }
-        let _ = std::fs::remove_dir_all(&dir);
+
 
         let committed = seen
             .iter()
@@ -13499,7 +13503,7 @@ mod tests {
         assert_eq!(rows[0]["command"], json!("echo hi"));
         assert_eq!(rows[0]["output"]["output"], json!("hi\n"));
         assert!(rows[0]["shellID"].as_str().is_some_and(|id| id.starts_with("sh_")));
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     /// A cancelled turn can end with only a `Thinking` block. The transcript
@@ -13545,7 +13549,7 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["msg_long".to_string(), "msg_short".to_string()]);
 
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     #[test]
@@ -13583,7 +13587,7 @@ mod tests {
         assert_eq!(assistant["error"]["message"], json!("Step interrupted"));
         assert_eq!(assistant["content"][0]["type"], json!("reasoning"));
         assert_eq!(assistant["content"][0]["text"], json!("If the cursor is wrong,"));
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     /// Ante 0.3.5 appends `SessionRewound` instead of rewriting the log; the
@@ -13625,7 +13629,7 @@ mod tests {
         assert_eq!(rows[0]["text"], json!("first"));
         assert_eq!(rows[1]["content"][0]["text"], json!("one"));
         assert_eq!(title.as_deref(), Some("first"));
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     /// Omarchy's own hook only signals `opencode`; ours has to reach the client
@@ -14037,7 +14041,7 @@ mod tests {
         }
         let found = fs_find_scan(&dir, "hit", 2);
         assert_eq!(found.len(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
+
     }
 
     /// If the ring evicted an event while it was still queued for broadcast,
