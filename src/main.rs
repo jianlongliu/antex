@@ -2622,17 +2622,28 @@ impl Store {
     }
 
     /// Only the prompts handed over by this session. A transcript is read back
-    /// under the archive id, while the prompt was recorded under the client id;
-    /// the runtime alias map joins the two spellings.
+    /// under the archive id, while the prompt was recorded under the client id,
+    /// and the runtime alias map may not know the pair yet — the alias is only
+    /// learned when Ante opens the archive, which can happen after the prompt
+    /// was recorded. `archive_of` is the durable spelling of that pair, so both
+    /// sides are resolved through it before they are compared. Without this a
+    /// transcript falls back to a log-derived id, and the client keeps its
+    /// pending card for the client id next to the row it just read: the same
+    /// prompt drawn twice until the next snapshot rebuild.
     fn handed_for(&self, session: &str) -> Vec<(String, String)> {
-        let canonical = self.canonical_session(session);
+        let wanted = self.ante.archive_of(session).unwrap_or_else(|| session.to_string());
+        let belongs = |owner: &str| {
+            owner == session
+                || owner == wanted
+                || self.ante.archive_of(owner).as_deref() == Some(wanted.as_str())
+        };
         let mut handed = self
             .handed
             .lock()
             .map(|handed| {
                 handed
                     .iter()
-                    .filter(|(_, _, owner)| owner == &canonical || owner == session)
+                    .filter(|(_, _, owner)| belongs(owner))
                     .map(|(staged, id, _)| (staged.clone(), id.clone()))
                     .collect::<Vec<_>>()
             })
@@ -2641,16 +2652,16 @@ impl Store {
         // not. A reconnect after a restart replays the Ante log with the log's
         // own ids unless we bring the client ids back, and the client then
         // keeps its optimistic row at the bottom as a second, unanswered copy.
-        // The ledger keys are `<canonical session>\0<client message id>`.
+        // The ledger keys are `<session>\0<client message id>`, and that session
+        // is whichever spelling was canonical when the prompt was recorded.
         let mut seen: std::collections::HashSet<String> =
             handed.iter().map(|(_, id)| id.clone()).collect();
         if let Ok(ledger) = self.deliveries.lock() {
-            let prefix = format!("{canonical}\0");
             for (key, entry) in &ledger.entries {
-                let Some(id) = key.strip_prefix(&prefix) else {
+                let Some((owner, id)) = key.split_once('\0') else {
                     continue;
                 };
-                if seen.contains(id) {
+                if !belongs(owner) || seen.contains(id) {
                     continue;
                 }
                 let Some(text) = entry
@@ -12345,6 +12356,52 @@ mod tests {
             vec![("hello".to_string(), "msg_client".to_string())]
         );
         assert!(store.handed_for("ses_b").is_empty());
+    }
+
+    #[test]
+    fn handed_prompts_are_found_under_the_archive_id() {
+        // The prompt is recorded under the id the client sent, while a
+        // transcript is read back under Ante's archive id. Without resolving
+        // both sides through `archive_of`, the read falls back to a log-derived
+        // id and the client draws the same prompt twice: its pending card for
+        // the client id stays next to the row it just read.
+        let _guard = ANTE_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = std::env::temp_dir().join(format!("antex-handed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sessions").join("ses_archive")).unwrap();
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; see the lock note.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+
+        let store = Store::new();
+        store
+            .ante
+            .archives
+            .lock()
+            .unwrap()
+            .insert("ses_client".to_string(), "ses_archive".to_string());
+        store.remember_handed("ses_client", "msg_client", "hello");
+        store.remember_delivery(
+            "ses_client",
+            "msg_ledger",
+            json!({ "id": "msg_ledger", "payload": { "text": "from the ledger" } }),
+        );
+
+        assert_eq!(
+            store.handed_for("ses_archive"),
+            vec![
+                ("hello".to_string(), "msg_client".to_string()),
+                ("from the ledger".to_string(), "msg_ledger".to_string()),
+            ]
+        );
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
