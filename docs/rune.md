@@ -30,8 +30,9 @@ antex 服务仍跑在 macOS/Arch 主机上；Windows 只跑 Rune，所以不需�
 | 首页、会话列表、完整转录、模型目录 | 已实测 |
 | 新建会话、prompt、SSE、回复渲染 | 已实测（`Reply with exactly: PONG` → `PONG`） |
 | `GET /api/fs/read/*` 原始字节 | 已实现；目录逃逸和 symlink 越界都拒绝 |
+| Review / VCS（`/api/vcs`、`status`、`branch`、`diff`、`base`） | 已实现（git working/branch diff） |
 | permission / form / inbox 的 Rune 端交互 | 路由已有（TUI/Android 在用），Rune 端未实测 |
-| `persistentPty` / `worktree` / `vcs` / `artifacts` / `media` / `jobs` / `automations` | 未支持；`GET /api/info` 的 `capabilities` 里报 `false` |
+| `persistentPty` / `worktree` / `artifacts` / `media` / `jobs` / `automations` | 未支持；`GET /api/info` 的 `capabilities` 里报 `false` |
 
 模型显示 `(unavailable)` 只在隔离的 `ANTE_HOME` 没有 catalog/auth 时出现；连真实 `42100` 时模型目录正常。
 

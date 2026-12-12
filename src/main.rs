@@ -6348,7 +6348,7 @@ fn capabilities() -> Value {
         // stays empty.
         "persistentPty": false,
         "worktree": false,
-        "vcs": false,
+        "vcs": true,
         "artifacts": false,
         "media": false,
         "jobs": false,
@@ -6566,10 +6566,6 @@ async fn empty_object() -> Json<Value> {
 async fn bare_empty_array() -> Json<Value> {
     // `/api/project` answers a bare array, like `/api/config`.
     Json(json!([]))
-}
-
-async fn vcs_base_empty() -> Json<Value> {
-    envelope(json!(null))
 }
 
 async fn mcp_resources_empty() -> Json<Value> {
@@ -7346,12 +7342,6 @@ async fn providers(Query(params): Query<HashMap<String, String>>) -> Json<Value>
         }));
     }
     envelope_at(&requested_directory(&params), json!(list))
-}
-
-async fn vcs() -> Json<Value> {
-    // Ante has no VCS. An empty branch keeps the client from appending a fake
-    // `:main` to every location label (`dir:branch` in the prompt and sidebar footers).
-    envelope(json!({ "branch": {} }))
 }
 
 async fn migration() -> Json<Value> {
@@ -10945,8 +10935,6 @@ async fn main() {
         .route("/api/credential/{id}/activate", post(integrations::credential_activate))
         .route("/api/project", get(bare_empty_array))
         .route("/api/mcp/resource", get(mcp_resources_empty))
-        .route("/api/vcs/base", get(vcs_base_empty))
-        .route("/api/vcs/diff", get(empty_reads))
         .route(
             "/api/experimental/session/{id}/terminal",
             get(session_terminals_empty).post(session_terminals_empty),
@@ -10960,7 +10948,6 @@ async fn main() {
         .route("/api/provider", get(providers))
         .route("/api/model", get(models))
         .route("/api/model/default", get(model_default))
-        .route("/api/vcs", get(vcs))
         .route("/api/plugin", get(plugins))
         // The sidebar's quota panel asks over the plugin RPC route: it is the one
         // "any id, any method" door in the client's generated client, so the client
@@ -11042,6 +11029,7 @@ async fn main() {
         .merge(push::router())
         .fallback(fallback);
     let app = features::fs::routes(app);
+    let app = features::vcs::routes(app);
     let app = adapters::rune::routes(app)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(axum::middleware::from_fn(require_auth))
@@ -14054,7 +14042,7 @@ mod tests {
         let answer = runtime.block_on(health(State(store), HeaderMap::new()));
         assert_eq!(answer.0["capabilities"]["persistentPty"], json!(false));
         assert_eq!(answer.0["capabilities"]["worktree"], json!(false));
-        assert_eq!(answer.0["capabilities"]["vcs"], json!(false));
+        assert_eq!(answer.0["capabilities"]["vcs"], json!(true));
         assert_eq!(answer.0["capabilities"]["fsRead"], json!(true));
         assert_eq!(answer.0["capabilities"]["inbox"], json!(true));
         assert_eq!(answer.0["capabilities"]["forms"], json!(true));
