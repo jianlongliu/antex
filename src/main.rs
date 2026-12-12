@@ -1313,8 +1313,14 @@ struct Ante {
     /// request id the TUI will reply with.
     pending: Arc<Mutex<Option<PendingApproval>>>,
     /// The agent the client last created a session with. opencode's agents are
-    /// permission configs, so this decides Ante's permission mode.
+    /// permission configs, so this decides Ante's permission mode. It remains
+    /// the default for a brand-new session; the per-session record below is
+    /// what a prompt actually reads, so one client cannot change another
+    /// session's permission mode.
     agent: Arc<Mutex<String>>,
+    /// Agent chosen per session, keyed by the client's canonical id. Shared by
+    /// every runtime; `None` falls back to the configured agent.
+    agents: Arc<Mutex<HashMap<String, String>>>,
     /// Provider and model the client last picked, as Ante names them.
     model: Arc<Mutex<Option<(String, String)>>>,
     /// The effort level (`min`…`max`) the client last picked for that model —
@@ -1468,6 +1474,7 @@ impl Ante {
             active: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(None)),
             agent: Arc::new(Mutex::new(reported_agent().to_string())),
+            agents: Arc::new(Mutex::new(HashMap::new())),
             model: Arc::new(Mutex::new(None)),
             effort: Arc::new(Mutex::new(None)),
             last_user: Arc::new(Mutex::new(String::new())),
@@ -2352,6 +2359,7 @@ impl Store {
         runtime.ante.model = self.ante.model.clone();
         runtime.ante.effort = self.ante.effort.clone();
         runtime.ante.agent = self.ante.agent.clone();
+        runtime.ante.agents = self.ante.agents.clone();
         runtime.ante.skills = self.ante.skills.clone();
         runtime.ante.mcp = self.ante.mcp.clone();
         runtime
@@ -4482,19 +4490,21 @@ fn effort_model(store: &Store, id: &str) -> String {
 /// The permission mode this session should run with: an explicit
 /// `SHIM_PERMISSION_MODE` wins (debugging), otherwise it follows the agent the
 /// client picked.
-fn current_permission_mode(store: &Store) -> PermissionMode {
+fn current_permission_mode(store: &Store, session: &str) -> PermissionMode {
     match std::env::var("SHIM_PERMISSION_MODE").as_deref() {
         Ok("strict") => return PermissionMode::Strict,
         Ok("yolo") => return PermissionMode::Yolo,
         Ok("auto") => return PermissionMode::Auto,
         _ => {}
     }
+    let key = store.canonical_session(session);
     let agent = store
         .ante
-        .agent
+        .agents
         .lock()
-        .map(|slot| slot.clone())
-        .unwrap_or_else(|_| reported_agent().to_string());
+        .ok()
+        .and_then(|agents| agents.get(&key).cloned())
+        .unwrap_or_else(|| reported_agent().to_string());
     permission_mode_for(&agent)
 }
 
@@ -6246,6 +6256,9 @@ async fn session_agent(
     if let Ok(mut slot) = store.ante.agent.lock() {
         *slot = agent.clone();
     }
+    if let Ok(mut agents) = store.ante.agents.lock() {
+        agents.insert(id.clone(), agent.clone());
+    }
     if store.ante.live_id().as_deref() == Some(id.as_str())
         && let Some(ops) = store.ante.current_ops().await
     {
@@ -6672,7 +6685,7 @@ async fn session_shell(
     if store.ante.live_id().as_deref() != Some(id.as_str()) {
         // Switching runs through a resume, whose replay the guard drops; the
         // shell op follows, and its output is what this call is waiting on.
-        attach_session(&store, &ops, &id, current_permission_mode(&store), &input.id, &op_id, ReplayKind::Shell).await;
+        attach_session(&store, &ops, &id, current_permission_mode(&store, &id), &input.id, &op_id, ReplayKind::Shell).await;
     }
     if let Ok(mut waits) = store.ante.shell_waits.lock() {
         waits.insert(op_id.clone(), json!({ "sessionID": id, "shellID": shell_id }));
@@ -8121,13 +8134,17 @@ async fn session_create(
     if let Some(existing) = store.session(&id) {
         return Json(json!({ "data": existing }));
     }
-    if let Some(agent) = body
+    let agent = body
         .as_ref()
         .and_then(|Json(value)| value.get("agent"))
         .and_then(|value| value.as_str())
-        && let Ok(mut slot) = store.ante.agent.lock()
-    {
-        *slot = agent.to_string();
+        .map(str::to_string)
+        .unwrap_or_else(|| reported_agent().to_string());
+    if let Ok(mut slot) = store.ante.agent.lock() {
+        *slot = agent.clone();
+    }
+    if let Ok(mut agents) = store.ante.agents.lock() {
+        agents.insert(id.clone(), agent);
     }
     if let Some(model) = body.as_ref().and_then(|Json(value)| value.get("model"))
         && let (Some(id), Some(provider)) = (
@@ -9531,7 +9548,7 @@ async fn flush_queue(store: &Store, session: &str) -> bool {
     let input = ante_sdk::protocol::op_msg(Op::UserInput(text));
     store.ante.note_turning(&input.id.to_string(), &inbox_id);
     if store.ante.live_id().as_deref() != Some(session) {
-        attach_session(store, &ops, session, current_permission_mode(store), &input.id, &inbox_id, ReplayKind::Turn)
+        attach_session(store, &ops, session, current_permission_mode(store, session), &input.id, &inbox_id, ReplayKind::Turn)
             .await;
     }
     if let Err(err) = ops.send(input).await {
@@ -10044,7 +10061,7 @@ async fn session_prompt(
 
     // The client carries the chosen agent in the prompt body (it does not call
     // the switch route for a plain `shift+tab`), so the agent is applied here.
-    let mode = current_permission_mode(&store);
+    let mode = current_permission_mode(&store, &id);
 
     let ops = store.ante.current_ops().await;
     match ops {
@@ -14296,6 +14313,36 @@ mod tests {
             malformed_args: None,
             signature: None,
         }
+    }
+
+    #[test]
+    fn each_session_keeps_its_own_permission_mode() {
+        let store = Store::new();
+        store
+            .ante
+            .agents
+            .lock()
+            .unwrap()
+            .insert("ses_a".to_string(), "strict".to_string());
+        store
+            .ante
+            .agents
+            .lock()
+            .unwrap()
+            .insert("ses_b".to_string(), "yolo".to_string());
+        assert!(matches!(
+            current_permission_mode(&store, "ses_a"),
+            PermissionMode::Strict
+        ));
+        assert!(matches!(
+            current_permission_mode(&store, "ses_b"),
+            PermissionMode::Yolo
+        ));
+        let runtime = store.new_runtime("ses_a");
+        assert!(matches!(
+            current_permission_mode(&runtime, "ses_a"),
+            PermissionMode::Strict
+        ));
     }
 
     #[test]
