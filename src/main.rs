@@ -7466,6 +7466,22 @@ async fn migration() -> Json<Value> {
     Json(json!({ "status": "completed" }))
 }
 
+/// `GET /api/experimental/flag` — the client caches feature flags by location.
+/// The object (not the fallback's array) is what its `flags.flag(key)` reads.
+async fn experimental_flag(Query(params): Query<HashMap<String, String>>) -> Json<Value> {
+    envelope_at(&requested_directory(&params), json!({}))
+}
+
+/// `GET /api/experimental/client-mcp` — a bare boolean, not an envelope.
+async fn experimental_client_mcp() -> Json<Value> {
+    Json(json!(false))
+}
+
+/// `GET /api/experimental/voice/models` — no voice models on this backend.
+async fn experimental_voice_models() -> Json<Value> {
+    Json(json!({ "data": { "models": [] } }))
+}
+
 async fn plugins() -> Json<Value> {
     envelope(json!([]))
 }
@@ -11174,6 +11190,9 @@ async fn main() {
         )
         .route("/api/experimental/migration/v1", get(migration))
         .route("/api/experimental/capabilities", get(empty_reads))
+        .route("/api/experimental/flag", get(experimental_flag))
+        .route("/api/experimental/client-mcp", get(experimental_client_mcp))
+        .route("/api/experimental/voice/models", get(experimental_voice_models))
         .route("/api/experimental/pairing", get(pairing_code))
         .route("/api/experimental/usage/limits", get(usage_limits))
         .route("/api/experimental/job", get(empty_jobs))
@@ -14614,6 +14633,21 @@ mod tests {
             malformed_args: None,
             signature: None,
         }
+    }
+
+    #[tokio::test]
+    async fn experimental_reads_use_the_schema_shapes() {
+        let mut params = HashMap::new();
+        params.insert("location[directory]".to_string(), "/tmp".to_string());
+        let flag = experimental_flag(Query(params)).await.0;
+        assert!(flag["data"].is_object());
+        assert_eq!(flag["location"]["directory"], json!("/tmp"));
+
+        let client_mcp = experimental_client_mcp().await.0;
+        assert_eq!(client_mcp, json!(false));
+
+        let voice = experimental_voice_models().await.0;
+        assert_eq!(voice["data"]["models"], json!([]));
     }
 
     #[tokio::test]
