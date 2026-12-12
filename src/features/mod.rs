@@ -5,4 +5,5 @@
 //! without touching a client adapter.
 
 pub mod fs;
+pub mod pty;
 pub mod vcs;

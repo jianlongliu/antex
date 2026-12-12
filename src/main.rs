@@ -35,7 +35,7 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{any, delete, get, patch, post},
+    routing::{delete, get, patch, post},
 };
 use futures::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -383,6 +383,19 @@ fn loopback_allowed(loopback: bool, proxied: bool, trust_proxy: bool) -> bool {
     loopback && (!proxied || trust_proxy)
 }
 
+/// A persistent-PTY WebSocket URL that carries its single-use ticket. The
+/// handshake has no Basic/Bearer header, so the outer auth must let it reach the
+/// handler; the handler is the one that consumes and validates the ticket.
+fn pty_connect_ticket_uri(uri: &axum::http::Uri) -> bool {
+    uri.path().starts_with("/api/experimental/persistent-pty/")
+        && uri.path().ends_with("/connect")
+        && uri.query().is_some_and(|query| {
+            query
+                .split('&')
+                .any(|pair| pair.strip_prefix("ticket=").is_some_and(|value| !value.is_empty()))
+        })
+}
+
 /// Remote callers need a token when pairing or `ANTEX_TOKEN` is on. A direct
 /// loopback caller is exempt so the TUI keeps working without it. A loopback
 /// peer that arrived through a proxy is not: its real caller is remote.
@@ -399,6 +412,9 @@ async fn require_auth(
         return (StatusCode::FORBIDDEN, "origin not allowed\n").into_response();
     }
     if req.uri().path().starts_with("/auth/connect/") {
+        return next.run(req).await;
+    }
+    if pty_connect_ticket_uri(req.uri()) {
         return next.run(req).await;
     }
     let loopback = req
@@ -6454,9 +6470,9 @@ fn info_urls(headers: &HeaderMap) -> Vec<String> {
 /// looks like real data.
 fn capabilities() -> Value {
     json!({
-        // Ante has no PTY; the shell route is one-shot and the terminal panel
-        // stays empty.
-        "persistentPty": false,
+        // Session terminals: a persistent shell PTY with snapshots and an
+        // attach WebSocket. Handoff/shutdown and the `/read` route are absent.
+        "persistentPty": true,
         "worktree": false,
         "vcs": true,
         "artifacts": false,
@@ -6762,19 +6778,6 @@ async fn session_wait(State(store): State<Store>, Path(id): Path<String>) -> Res
     }
     log_line("ante: 等回合停下超时（20s），照旧继续");
     axum::http::StatusCode::NO_CONTENT.into_response()
-}
-
-/// Ante has no PTY. Say so instead of answering an empty terminal list: Rune's
-/// Terminal pane otherwise opens and does nothing, which reads as a hang.
-async fn pty_unsupported() -> Response {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "message": "Persistent terminals are not supported by antex.",
-            "type": "rpc.unavailable"
-        })),
-    )
-        .into_response()
 }
 
 /// `POST /api/session/{id}/shell` — `!command` in the composer.
@@ -11265,15 +11268,6 @@ async fn main() {
         .route("/api/credential/{id}/activate", post(integrations::credential_activate))
         .route("/api/project", get(bare_empty_array))
         .route("/api/mcp/resource", get(mcp_resources_empty))
-        .route(
-            "/api/experimental/session/{id}/terminal",
-            any(pty_unsupported),
-        )
-        .route("/api/experimental/persistent-pty", any(pty_unsupported))
-        .route(
-            "/api/experimental/persistent-pty/{*rest}",
-            any(pty_unsupported),
-        )
         .route("/api/fs/list", get(fs_list))
         .route("/api/fs/find", get(fs_find))
         .route("/api/experimental/fs/write", post(fs_write))
@@ -11367,6 +11361,7 @@ async fn main() {
         .merge(push::router())
         .fallback(fallback);
     let app = features::fs::routes(app);
+    let app = features::pty::routes(app);
     let app = features::vcs::routes(app);
     let app = adapters::rune::routes(app)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
@@ -14428,7 +14423,7 @@ mod tests {
             .expect("runtime");
         let store = Store::new();
         let answer = runtime.block_on(health(State(store), HeaderMap::new()));
-        assert_eq!(answer.0["capabilities"]["persistentPty"], json!(false));
+        assert_eq!(answer.0["capabilities"]["persistentPty"], json!(true));
         assert_eq!(answer.0["capabilities"]["worktree"], json!(false));
         assert_eq!(answer.0["capabilities"]["vcs"], json!(true));
         assert_eq!(answer.0["capabilities"]["fsRead"], json!(true));
@@ -14498,6 +14493,25 @@ mod tests {
         assert!(!proxied_request(&headers));
         headers.insert("x-forwarded-for", "203.0.113.5".parse().unwrap());
         assert!(proxied_request(&headers));
+    }
+
+    #[test]
+    fn only_a_ticketed_pty_connect_skips_outer_auth() {
+        assert!(pty_connect_ticket_uri(
+            &"/api/experimental/persistent-pty/pty_a/connect?ticket=abc"
+                .parse()
+                .unwrap()
+        ));
+        assert!(!pty_connect_ticket_uri(
+            &"/api/experimental/persistent-pty/pty_a/connect"
+                .parse()
+                .unwrap()
+        ));
+        assert!(!pty_connect_ticket_uri(
+            &"/api/experimental/persistent-pty/pty_a/connect-token?ticket=abc"
+                .parse()
+                .unwrap()
+        ));
     }
 
     #[test]
@@ -14854,15 +14868,6 @@ mod tests {
             Query(query),
         )
         .await;
-        assert_eq!(
-            response.status(),
-            axum::http::StatusCode::NOT_IMPLEMENTED
-        );
-    }
-
-    #[tokio::test]
-    async fn terminal_routes_report_unsupported() {
-        let response = pty_unsupported().await;
         assert_eq!(
             response.status(),
             axum::http::StatusCode::NOT_IMPLEMENTED

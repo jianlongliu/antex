@@ -32,7 +32,10 @@ antex 服务仍跑在 macOS/Arch 主机上；Windows 只跑 Rune，所以不需�
 | `GET /api/fs/read/*` 原始字节 | 已实现；目录逃逸和 symlink 越界都拒绝 |
 | Review / VCS（`/api/vcs`、`status`、`branch`、`diff`、`base`） | 已实现（git working/branch diff） |
 | permission / form / inbox 的 Rune 端交互 | 路由已有（TUI/Android 在用），Rune 端未实测 |
-| `persistentPty` / `worktree` / `artifacts` / `media` / `jobs` / `automations` | 未支持；`GET /api/info` 的 `capabilities` 里报 `false` |
+| Terminal / `persistentPty` | 已实现最小版本：session 级 shell PTY 的 list/create、get/update/snapshot/delete、connect-token 与 WebSocket attach（`attached`/`replay_complete`/原始输出/`resized`/`exited`，支持 `cursor`、`role=controller/observer`、`input_protocol=0/1`） |
+| `worktree` / `artifacts` / `media` / `jobs` / `automations` | 未支持；`GET /api/info` 的 `capabilities` 里报 `false` |
+
+Terminal 的已知限制：标题不跟随 shell 的 OSC 0/2（保留创建标题，重命名写入 `userTitle`）；未实现 handoff、shutdown 与 `/read`；输出回放上限 2 MiB，超出后靠 snapshot checkpoint 恢复。WebSocket 用 `/connect?ticket=…` 的单次 ticket 过外层鉴权，由 handler 消费校验；没有 ticket 的连接仍要求常规鉴权。
 
 模型显示 `(unavailable)` 只在隔离的 `ANTE_HOME` 没有 catalog/auth 时出现；连真实 `42100` 时模型目录正常。
 
