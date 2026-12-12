@@ -194,7 +194,7 @@ Per-feature implementation notes and verification steps live in [`docs/implement
 | **Interactions** | Model picker, `shift+tab` permission mode, `@` file completion, Herdr status reporting, full boot API. Multi-tab is temporarily disabled (`tabs.mode = "off"`) |
 | **Phone client** | The official OpenCode Android app pairs over QR and shares the same live session: prompts, approvals, AskUser forms, attachments, session folders. Token auth; no antex account, and prompts go straight to your machine. Push notifications use OpenCode's official end-to-end encrypted relay. Verified on a Pixel 9 Pro XL / Android 17 |
 | **Phone notifications** | Finished turns, permission requests and AskUser questions can notify the official Android app. Permission notifications reply Allow / Deny, plus Always when the server can name the save scope. Per-device and per-session `all` / `attention` / `none` levels, per-device and global pauses; the relay only sees an AES-256-GCM box |
-| **Undo / redo** (`/undo`, `/redo`) | Wired to `Op::RewindSession`. Ante really rewrites its own `events.jsonl` and `meta.json` — this is not a UI overlay |
+| **Undo / redo** (`/undo`, `/redo`) | Wired to `Op::RewindSession`. Ante really rewrites its own `events.jsonl` and `meta.json` — this is not a UI overlay. Ante only rewinds an input **this** connection sent; a resumed conversation's earlier turns answer `out of reach` |
 | **`!` commands** | Run a shell command from the composer; output and exit code land in the transcript. Backed by `Op::ShellInput`, one request per `ShellOutput` |
 | **MCP servers** (`/mcps`) | Configured in `~/.ante/settings.json` (`mcp_servers`), empty until the first prompt, and **cannot be started/stopped from the UI** — Ante has no runtime switch |
 | **Subagent progress** | While an `Agent` call runs, the block shows the last line the subagent said, fed by Ante's live `Evt::ToolUpdate`. The line stays after the call ends — a fast subagent emits it and its result in the same tick |
@@ -250,7 +250,7 @@ yourself. `ante rage` is a manual, redacted bug-report bundle, not automatic tel
 | **交互** | 模型选择、`shift+tab` 权限模式、`@` 文件补全、Herdr 状态上报、boot 接口全套。多标签**临时**关掉（`tabs.mode = "off"`） |
 | **手机客户端** | 官方 OpenCode Android App 扫码配对，共用同一条 live 会话：发消息、审批、AskUser、附件、会话目录。token 鉴权；无 antex 账号，提示词直达你的机器；推送通知走 OpenCode 官方 relay，端到端加密。已在 Pixel 9 Pro XL / Android 17 实测 |
 | **手机通知** | 回合完成、工具审批、AskUser 问题可通知官方 Android App。审批通知可直接 Allow / Deny；服务端能给出保存范围时还有 Always。设备级/会话级 `all` / `attention` / `none`，设备级与全局暂停；relay 只看到 AES-256-GCM 密文 |
-| **回溯**（`/undo`、`/redo`） | 接到 Ante 的 `Op::RewindSession`。**Ante 会改写自己的 `events.jsonl` 与 `meta.json`**，不是前端遮一层 |
+| **回溯**（`/undo`、`/redo`） | 接到 Ante 的 `Op::RewindSession`。**Ante 会改写自己的 `events.jsonl` 与 `meta.json`**，不是前端遮一层。Ante 只能回溯**本连接自己发过**的输入；恢复旧会话后再撤回更早的回合会被 Ante 拒绝（`out of reach`） |
 | **`!` 命令** | composer 里 `!cmd` 直接跑 shell，输出与退出码进转录，走 `Op::ShellInput`，一个请求换一个 `ShellOutput` |
 | **MCP 服务器**（`/mcps`） | 配在 `~/.ante/settings.json` 的 `mcp_servers`，**第一个提示词之前列表是空的**，面板里**不能启停**——Ante 没有运行时开关 |
 | **子代理进度** | `Agent` 调用跑的时候，块里显示子代理说的最后一句，数据来自 Ante 的 `Evt::ToolUpdate`。**跑完那行也留着**——快子代理在同一 tick 里发完它和结果 |
