@@ -1,6 +1,8 @@
-# TODO
+# PROGRESS
 
 状态基线：2026-12-12。`cargo test --locked` 203 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 待确认。
+
+本文件是**活进度**：契约在 [`SPEC.md`](SPEC.md)，用户安装/功能在 [`README.md`](README.md)，实现细节在 [`docs/implementation.md`](docs/implementation.md)。每完成一项任务或提交，更新本文件的「待做 / 已完成 / 已知限制」，不写流水账。
 
 ## 原则
 
