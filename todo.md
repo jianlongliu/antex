@@ -2,6 +2,12 @@
 
 状态基线：2026-12-12。`cargo test --locked` 203 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 待确认。
 
+## 原则
+
+- **客户端零改动**：Rune 与 Android 官方客户端不 patch；antex 只做 adapter / protocol projection，用客户端既有 UI。断联提示、Review、Terminal、Open file 都走这条。
+- 需要改 Rune 客户端才能实现的能力（例如 Browser 的 CEF/网络隧道 UI）不做；要么 antex 侧提供完整兼容层，要么明确不支持。
+- TUI 的历史补丁是例外，集中记在 `docs/client-patches.md`。
+
 ## 暂不做
 
 ### Rune Browser 面板
@@ -35,11 +41,12 @@
 7. **fs/read Range/ETag**：目前 200 全量、16 MiB 上限，不支持 Range/304；视频/大文件预览低优先级。
 8. **CI/发布**：本地实验分支后续提交未全部推送；现有 package artifact 基于 `8dfdd1a2`，不含之后的文档/undo 说明。
 9. **断联/重连没有 UI 提示**：Ante 内核的 SSE 客户端把重连写成普通 `Info`（`Connection interrupted, reconnecting in …`、`sse stream ended gracefully, reconnecting`、`sse response ended before an event ID`），Ante TUI 没有可见状态位；`~/Projects/antex` 没有处理这几条重连字符串的逻辑（只有注释里的 `reconnecting` 字样），`looks_like_retry`（`src/main.rs:1271`）只决定桥接给 opencode/Rune 的状态，治不了 Ante TUI。可选路线：① 给 Ante 提反馈；② 写 watcher 盯当前会话 `events.jsonl` 推终端/系统通知；③ 只在 antex 侧补 `reconnecting` 匹配（只让桥接客户端有提示）。尚未选路。
+10. **Rune 断联提示（已有，下次只做缺口）**：Rune 已有 `session.error.unreachable` 面板（“Can't reach this server” + 说明 + Reconnect，`apps/desktop/src/shell/view/server_unavailable.rs:35-111`）；服务器列表有健康指示灯（`apps/desktop/src/shell/view/home/servers.rs:76-134`）；`apps/desktop/src/workspace/lifecycle/reconnect.rs` 管 link/重试；Browser 会显示 “Paused while reconnecting to the server.”。手机客户端也有。**不改 Rune 客户端**；下次做的是：① 验 antex 的 `/api/info`/SSE 断开能让 Rune 及时进 unreachable；② 若触发不及时，只补 antex 的 health/SSE 事件映射；③ 若要让 Ante TUI 也有提示，补 Ante TUI/状态位或 watcher（见第 9 条）。
 
 ## 已知限制（不是待修 bug）
 
 - Browser：见上，暂不做。
-- **Ante TUI 断联/重连无可见提示**；桥接出去的 opencode/Rune 客户端是否提示取决于 antex 的事件映射，`looks_like_retry` 不改变 Ante 自己的 TUI。
+- **Ante TUI 断联/重连无可见提示**；Rune 客户端和手机客户端已有面板/健康灯/重连提示，桥接出去的 opencode/Rune 是否提示取决于 antex 的事件映射，`looks_like_retry` 不改变 Ante 自己的 TUI。
 - TUI 仍摘除 `/diff`、`/terminal` 等入口；Rune 走真实 VCS/PTY。
 - `worktree` / `artifacts` / `media` / `jobs` / `automations` 仍 `capabilities=false`。
 - 非 experimental 的未知 GET 仍可能返回 200 空列表（TUI 兼容），不要用它探测能力。
