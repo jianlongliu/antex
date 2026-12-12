@@ -198,7 +198,7 @@ Per-feature implementation notes and verification steps live in [`docs/implement
 | **`!` commands** | Run a shell command from the composer; output and exit code land in the transcript. Backed by `Op::ShellInput`, one request per `ShellOutput` |
 | **MCP servers** (`/mcps`) | Configured in `~/.ante/settings.json` (`mcp_servers`), empty until the first prompt, and **cannot be started/stopped from the UI** — Ante has no runtime switch |
 | **Subagent progress** | While an `Agent` call runs, the block shows the last line the subagent said, fed by Ante's live `Evt::ToolUpdate`. The line stays after the call ends — a fast subagent emits it and its result in the same tick |
-| **No fake doors** | Concepts Ante lacks (LSP, VCS, terminals, subagent sessions) are removed from the UI rather than left as dead entries |
+| **No fake doors** | TUI entries Ante cannot back (LSP, subagent sessions) are removed rather than left as dead entries; Rune's VCS and Terminal panels use the real `/api/vcs*` and persistent-PTY routes |
 
 ## Mobile / 手机
 
@@ -885,8 +885,8 @@ rather than left as dead entries.
 | --- | --- |
 | `/share`, `/unshare` | No cloud sharing; the client itself reports "not implemented for V2 sessions" |
 | `/status` | No session status API |
-| `/diff`, `/worktrees` | No diff / VCS / worktree concept. `/api/vcs` answers an empty branch so the location label does not show a fake `:main` |
-| `/terminal`, Terminals panel | No PTY. `Bash` is a tool call and `!cmd` is fire-and-forget — neither is a terminal |
+| `/diff`, `/worktrees` | The TUI removes them; Rune's Review uses the real `/api/vcs*` routes. Worktrees themselves remain unsupported |
+| `/terminal`, Terminals panel | The TUI removes them; Rune's Terminal uses the persistent-PTY routes (`/api/experimental/...terminal`). `Bash` and `!cmd` are not terminals |
 | `/plugins`, `/btw` | No opencode plugin system; `/btw` needs an independent generate op |
 | `/reload`, `/update`, `/restart`, `Ctrl+B` backgrounding | Reloading server config, updating opencode, or backgrounding tool calls mean nothing to Ante |
 | LSP, formatter | No counterpart; entries removed |
@@ -900,8 +900,8 @@ Ante 底层没这个概念，写多少垫片代码也变不出来。这些是从
 | --- | --- |
 | `/share`、`/unshare` | 无云端分享；客户端自己也报 "not implemented for V2 sessions" |
 | `/status` | 无会话状态接口 |
-| `/diff`、`/worktrees` | 无 diff / VCS / worktree 概念。`/api/vcs` 答空分支，位置标签才不会挂上假 `:main` |
-| `/terminal`、Terminals 面板 | 无 PTY。`Bash` 是工具调用、`!cmd` 是跑完即止，都不是终端 |
+| `/diff`、`/worktrees` | TUI 里摘掉；Rune 的 Review 走真实 `/api/vcs*`。worktree 本身仍未支持 |
+| `/terminal`、Terminals 面板 | TUI 里摘掉；Rune 的 Terminal 走 persistent-PTY 路由（`/api/experimental/...terminal`）。`Bash` 和 `!cmd` 都不是终端 |
 | `/plugins`、`/btw` | 无 opencode 插件系统；`/btw` 要的是独立 generate op |
 | `/reload`、`/update`、`/restart`、`Ctrl+B` 后台化 | 重新加载配置 / 更新 opencode / 把工具调用扔后台，对 Ante 都无意义 |
 | LSP、formatter | 无对应概念，入口已摘 |
