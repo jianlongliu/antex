@@ -1,0 +1,53 @@
+# TODO
+
+状态基线：2026-12-12。`cargo test --locked` 203 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 待确认。
+
+## 暂不做
+
+### Rune Browser 面板
+
+**结论：暂不做。** 不是缺一个路由，而是 Rune 的远程浏览器依赖服务端 tunnel。
+
+- Rune 的页面渲染在本机 CEF；但所有非 sidecar server 都被当作 `RemoteServer`，强制 `require_proxy`。没有实时认证的 loopback tunnel 就报 `browser.proxy.required`，面板显示 “Paused while reconnecting to the server.”
+- antex 没有 `experimental.browser` 的 gateway/tunnel；把 capability 伪装成 true 只会得到一个坏面板。
+
+如果将来要做，只在需要「预览 server 本机页面」时做 A：
+
+- **A（pane 打开/导航）**：`state` + held `attach` + SSE `rpc.experimental.browser.control` 的 `attached` + legacy `tunnel.open/read/write/close`。
+- 参考量：1,200–1,700 行 Rust，5–8 个开发日。
+- 必须同批做安全：block metadata/link-local/private（或显式 env 放开）、block 管理端口、**必须 block antex 自己的 42100**、DNS rebinding、单 tunnel 单 pending read、64 KiB read、半关闭、64 tunnel 上限、attachment 清理。
+- 不做 WS mux/ticket/`tunnel.grant`；legacy 已能覆盖 HTTP/CONNECT/WS。
+
+**B（agent 驱动 browser 工具）：NO-GO。** Rune 对远程 server 禁用本地 `browser_*` MCP；antex 也没有把 browser 工具注入 Ante 的入口，command/result 做了没有消费者。
+
+**C（完整 tabs/权限/下载/截图）：NO-GO。** 面板本机的 tabs/权限/下载/截图随 A 免费获得；agent 工具侧需要文件传输、权限映射和完整 action schema，约 +2,500–4,000 行。
+
+**临时办法**：在 Rune `Settings → Plugins` 里关掉 Browser 插件，右侧 `+` 菜单入口会消失；浏览器用外部 Chrome + `browse` MCP。
+
+## 待做
+
+1. **accepted-but-unread 的 pending 持久化**：当前 `ack_text` 收到 Ante 回显就从 `pending` 删除，只留内存 `acked`；重启后无法恢复「已收下但模型未读」。需要显式 `queued`/`sent`/`delivered` 状态，并与 `events.jsonl`/delivery ledger 对账。注意：直接重发会造重复。
+2. **非 experimental 的 legacy fallback 200**：未知 `/api/experimental/*` 已回 404；其他未知 GET 仍回 200 空信封以兼容 TUI。要全量 404，需先列 TUI 实际依赖的路由白名单，避免误伤面板。
+3. **Terminal 补全**：`persistent-pty/handoff`、`/shutdown`、`session/{id}/terminal/read` 未实现；标题不跟随 shell OSC；回放上限 2 MiB（超出靠 snapshot checkpoint）。
+4. **resumed 会话的 undo**：Ante 硬限制，`RewindSession` 到旧 turn 会回 `out of reach`；shim 已诚实报错。客户端侧可在 resumed 会话隐藏/灰掉 undo 入口，等 Ante 后端起支持。
+5. **loopback 代理鉴权复验**：默认已拒绝带代理头的回环请求；本机 wrapper 显式 `ANTEX_TRUST_PROXY=1`。需在重启后通过 Cloudflare Access 再验一次远程/手机链路。
+6. **Open file UI 复验**：`fs/list`/`fs/find` 已改为 `location[directory]` + workspace 相对路径；重启后确认目录可逐级展开、搜索从项目根开始。
+7. **fs/read Range/ETag**：目前 200 全量、16 MiB 上限，不支持 Range/304；视频/大文件预览低优先级。
+8. **CI/发布**：本地实验分支后续提交未全部推送；现有 package artifact 基于 `8dfdd1a2`，不含之后的文档/undo 说明。
+
+## 已知限制（不是待修 bug）
+
+- Browser：见上，暂不做。
+- TUI 仍摘除 `/diff`、`/terminal` 等入口；Rune 走真实 VCS/PTY。
+- `worktree` / `artifacts` / `media` / `jobs` / `automations` 仍 `capabilities=false`。
+- 非 experimental 的未知 GET 仍可能返回 200 空列表（TUI 兼容），不要用它探测能力。
+- `export?sanitize=true` 返回 501，不返回未脱敏原文。
+
+## 本轮已完成
+
+- Rune Review/VCS：`/api/vcs`、`status`、`branch`、`diff`、`base`，git working/branch diff。
+- Rune Terminal：session PTY list/create、get/update/snapshot/delete、connect-token、WebSocket attach（legacy/WS 已接，handoff 等未做）。
+- Open file：`fs/list`/`fs/find` 跟随 `location[directory]`，返回 workspace 相对路径；`fs/find` 加 slot/claim/8s 超时。
+- `fs/read` 原始字节、路径逃逸/symlink 防护、危险类型降级 + CSP/nosniff。
+- 权限模式按会话隔离；删除 tombstone；发送失败回队；SSE durable 帧保护；resumed pending 清理。
+- loopback 代理鉴权硬化；`export sanitize` 明确 501；`experimental` 未知 GET 404。
