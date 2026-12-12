@@ -7279,10 +7279,14 @@ async fn fs_write(
     }
 }
 
+/// A tree walk is heavier than a directory listing, but it must not park the
+/// shared blocking pool when a mount stalls.
+const FS_FIND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// Depth-limited search so a stray `@` does not walk the whole disk.
 async fn fs_find(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> Json<Value> {
+) -> Response {
     let query = params.get("query").cloned().unwrap_or_default().to_lowercase();
     let limit: usize = params
         .get("limit")
@@ -7295,18 +7299,68 @@ async fn fs_find(
         .or_else(|| params.get("directory"))
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from);
-    // Walking a tree is blocking work; keep it off the async worker.
-    let found = tokio::task::spawn_blocking(move || {
-        fs_find_scan(
-            std::path::Path::new(&root),
-            &query,
-            limit,
-            relative_to.as_deref(),
-        )
-    })
+    // Reuse the file-reader's slot and claim: a stuck walk keeps its permit
+    // until the blocking call actually returns, so retries cannot stack threads.
+    let permit = match tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        fs_list_slots().clone().acquire_owned(),
+    )
     .await
-    .unwrap_or_default();
-    envelope(json!(found))
+    {
+        Ok(Ok(permit)) => permit,
+        _ => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "message": "fs/find has no free blocking slot" })),
+            )
+                .into_response();
+        }
+    };
+    let Some(claim) = fs_list_claim(&root) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "message": format!("fs/find is busy reading {root}; retry") })),
+        )
+            .into_response();
+    };
+    // Walking a tree is blocking work; keep it off the async worker.
+    let task_root = root.clone();
+    let found = tokio::time::timeout(
+        FS_FIND_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let _claim = claim;
+            fs_find_scan(
+                std::path::Path::new(&task_root),
+                &query,
+                limit,
+                relative_to.as_deref(),
+            )
+        }),
+    )
+    .await;
+    match found {
+        Ok(Ok(found)) => envelope(json!(found)).into_response(),
+        Ok(Err(err)) => {
+            log_line(&format!("fs/find: 阻塞任务失败：{err}"));
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "message": "fs/find task failed" })),
+            )
+                .into_response()
+        }
+        Err(_) => {
+            log_line(&format!(
+                "fs/find: {root} 在 {}s 内没有返回，返回超时",
+                FS_FIND_TIMEOUT.as_secs()
+            ));
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(json!({ "message": format!("fs/find timed out for {root}") })),
+            )
+                .into_response()
+        }
+    }
 }
 
 /// Depth- and entry-bounded search. The caps are what keep a stray `@` from
@@ -11416,6 +11470,28 @@ pub(crate) static ANTE_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new((
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fs_find_serves_relative_paths_from_the_location() {
+        let root = std::env::temp_dir().join(format!("antex-fs-find-http-{}", std::process::id()));
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).expect("temp dir");
+        std::fs::write(sub.join("hit.txt"), b"x").expect("file");
+        let mut params = HashMap::new();
+        params.insert(
+            "location[directory]".to_string(),
+            root.to_string_lossy().into_owned(),
+        );
+        params.insert("query".to_string(), "hit".to_string());
+        let response = fs_find(Query(params)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let value: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(value["data"][0]["path"], json!("sub/hit.txt"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn fs_entries_are_relative_to_the_location() {
