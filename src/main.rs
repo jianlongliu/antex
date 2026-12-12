@@ -360,9 +360,32 @@ fn header_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-/// Remote callers need a token when pairing or `ANTEX_TOKEN` is on. Loopback is
-/// exempt so the TUI keeps working without it, and so a proxy that terminates
-/// auth itself (Tailscale Serve, an SSH tunnel) is the boundary there.
+/// A request that reached a loopback listener through a local proxy (Cloudflare
+/// Tunnel, Tailscale Serve, nginx). The TCP peer is then 127.0.0.1 even though
+/// the caller is remote, so loopback must not be an authentication exemption
+/// unless the operator explicitly trusts that proxy.
+fn proxied_request(headers: &HeaderMap) -> bool {
+    ["x-forwarded-for", "forwarded", "x-real-ip", "cf-connecting-ip"]
+        .iter()
+        .any(|name| headers.contains_key(*name))
+}
+
+fn trust_proxy() -> bool {
+    std::env::var("ANTEX_TRUST_PROXY")
+        .ok()
+        .is_some_and(|value| matches!(value.trim(), "1" | "true" | "yes" | "on"))
+}
+
+/// Whether a loopback peer is exempt from auth. A direct local client is; a
+/// loopback peer carrying proxy headers is only exempt when the operator marked
+/// that proxy as the boundary.
+fn loopback_allowed(loopback: bool, proxied: bool, trust_proxy: bool) -> bool {
+    loopback && (!proxied || trust_proxy)
+}
+
+/// Remote callers need a token when pairing or `ANTEX_TOKEN` is on. A direct
+/// loopback caller is exempt so the TUI keeps working without it. A loopback
+/// peer that arrived through a proxy is not: its real caller is remote.
 async fn require_auth(
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -378,15 +401,23 @@ async fn require_auth(
     if req.uri().path().starts_with("/auth/connect/") {
         return next.run(req).await;
     }
-    if !auth_required() {
-        return next.run(req).await;
-    }
     let loopback = req
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0.ip().is_loopback())
         .unwrap_or(true);
-    if loopback {
+    let proxied = proxied_request(req.headers());
+    if loopback_allowed(loopback, proxied, trust_proxy()) {
+        return next.run(req).await;
+    }
+    if !auth_required() {
+        if loopback && proxied {
+            return (
+                StatusCode::FORBIDDEN,
+                "a proxied loopback request requires ANTEX_TRUST_PROXY=1 or a token\n",
+            )
+                .into_response();
+        }
         return next.run(req).await;
     }
     match header_token(req.headers()) {
@@ -14454,6 +14485,19 @@ mod tests {
         assert!(origin_allowed("http://[fd00::1]:42100"));
         assert!(!origin_allowed("http://evil.example:42100"));
         assert!(!origin_allowed("null"));
+    }
+
+    #[test]
+    fn a_proxy_in_front_of_loopback_is_not_auth_by_itself() {
+        assert!(loopback_allowed(true, false, false));
+        assert!(!loopback_allowed(true, true, false));
+        assert!(loopback_allowed(true, true, true));
+        assert!(!loopback_allowed(false, false, true));
+
+        let mut headers = HeaderMap::new();
+        assert!(!proxied_request(&headers));
+        headers.insert("x-forwarded-for", "203.0.113.5".parse().unwrap());
+        assert!(proxied_request(&headers));
     }
 
     #[test]

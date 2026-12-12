@@ -452,6 +452,8 @@ ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
 tailscale serve --bg http://127.0.0.1:41999
 ```
 
+A loopback request that carries `X-Forwarded-For`, `Forwarded`, `X-Real-IP` or `CF-Connecting-IP` is treated as proxied and refused unless `ANTEX_TRUST_PROXY=1` (or a valid token is supplied). Set that only when a trusted proxy — Cloudflare Access, Tailscale Serve, an SSH tunnel — is the actual boundary.
+
 Limitations: in-session `/cd`, background shells, server media references and slash commands other than `/compact` are unsupported; `/fork` works for the current conversation or a boundary sent by this process. AskUser forms, permissions, session folders and file uploads (`$TMPDIR/uploads`) work. Sessions are independent: each has its own Ante connection, so the TUI and phone can stay on different sessions and run them concurrently. The session list reports one public id per conversation (the client id when known, otherwise Ante's archive id), backed by `~/.ante/sessions/client_ids.json` and the archive's `client_id.txt`; the JSON is hand-editable, so both clients address the same conversation.
 
 ## 使用
@@ -517,6 +519,8 @@ antex pair --origin http://<host>:42100   # 只把这一条放进链接/二维�
 ANTEX_PAIRING=1 ANTEX_ADVERTISE_URL=https://<host>.ts.net antex serve 41999
 tailscale serve --bg http://127.0.0.1:41999
 ```
+
+回环请求如果带 `X-Forwarded-For`、`Forwarded`、`X-Real-IP` 或 `CF-Connecting-IP`，会被当代理流量拒绝，除非设 `ANTEX_TRUST_PROXY=1` 或提供有效 token。只有可信代理（Cloudflare Access、Tailscale Serve、SSH 隧道）确实是入口时才开这个开关。
 
 限制：会话内 `/cd`、后台 shell、服务端 media 引用、除 `/compact` 外的 slash 命令不支持；`/fork` 只支持当前会话或本进程发送过的边界。AskUser 表单、审批、会话目录和附件上传（`$TMPDIR/uploads`）可用。每个会话有独立的 Ante 连接，TUI 和手机可以停在不同会话上并发跑；会话列表对一条对话只报一个公开 id（知道客户端 id 就用它，否则用 Ante 存档 id），映射存在 `~/.ante/sessions/client_ids.json`，存档目录的 `client_id.txt` 是副本；JSON 可手工修复，两端因此指向同一条会话。
 
