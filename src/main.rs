@@ -7060,14 +7060,36 @@ where
     }
 }
 
+/// The directory a file-picker request names. Rune sends
+/// `location[directory]` plus a relative `path`; the TUI sends an absolute
+/// `path` and no location. Both spellings have to land in the same place.
+fn fs_root(params: &HashMap<String, String>) -> String {
+    let location = params
+        .get("location[directory]")
+        .or_else(|| params.get("directory"))
+        .filter(|value| !value.is_empty())
+        .cloned();
+    let path = params
+        .get("path")
+        .filter(|value| !value.is_empty())
+        .cloned();
+    match (path, location) {
+        (Some(path), Some(location)) if !std::path::Path::new(&path).is_absolute() => {
+            std::path::Path::new(&location)
+                .join(path)
+                .to_string_lossy()
+                .into_owned()
+        }
+        (Some(path), _) => path,
+        (None, Some(location)) => location,
+        (None, None) => default_directory().to_string(),
+    }
+}
+
 async fn fs_list(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    let base = params
-        .get("path")
-        .filter(|value| !value.is_empty())
-        .cloned()
-        .unwrap_or_else(|| default_directory().to_string());
+    let base = fs_root(&params);
     // The picker retries the same directory while it is open. If the first read
     // is stuck in `read_dir`, do not stack more blocked threads behind it, and
     // do not pretend the folder is empty: an empty array is a valid listing.
@@ -7255,11 +7277,7 @@ async fn fs_find(
         .and_then(|v| v.parse().ok())
         .unwrap_or(50)
         .min(500);
-    let root = params
-        .get("path")
-        .filter(|value| !value.is_empty())
-        .cloned()
-        .unwrap_or_else(|| default_directory().to_string());
+    let root = fs_root(&params);
     // Walking a tree is blocking work; keep it off the async worker.
     let found = tokio::task::spawn_blocking(move || {
         fs_find_scan(std::path::Path::new(&root), &query, limit)
@@ -11349,6 +11367,21 @@ pub(crate) static ANTE_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new((
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fs_root_joins_a_relative_path_under_the_location() {
+        let mut params = HashMap::new();
+        params.insert("location[directory]".to_string(), "/repo".to_string());
+        params.insert("path".to_string(), "src".to_string());
+        assert_eq!(fs_root(&params), "/repo/src");
+        params.remove("path");
+        assert_eq!(fs_root(&params), "/repo");
+        params.insert("path".to_string(), "/absolute".to_string());
+        assert_eq!(fs_root(&params), "/absolute");
+        params.clear();
+        params.insert("path".to_string(), "relative".to_string());
+        assert_eq!(fs_root(&params), "relative");
+    }
 
     #[test]
     fn fs_list_claim_is_exclusive_until_the_guard_drops() {
