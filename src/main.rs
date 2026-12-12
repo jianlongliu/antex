@@ -3234,18 +3234,28 @@ impl Store {
             if let Ok(mut index) = self.event_index.lock() {
                 index.insert(id.to_string(), seq);
             }
-            // `session.inbox.delivered` is live-only for replay purposes: the
-            // client answers it by moving that prompt to the end of the
-            // transcript. Replaying an old one after a reconnect therefore
-            // drags every already-answered prompt below its answer. The live
-            // frame still goes out; a client that missed it settles from the
-            // transcript REST snapshot.
-            let replayable = name != "session.inbox.delivered";
+            // `session.inbox.delivered` is live-only: replaying it after a
+            // reconnect drags every already-answered prompt below its answer.
+            // Deltas are reconstructible from the matching `.ended` event
+            // (which carries the full text). Keeping every token in the replay
+            // ring let one long answer evict the step/tool/durable events a
+            // reconnecting client actually needs.
+            let replayable = name != "session.inbox.delivered"
+                && !name.ends_with(".delta")
+                && name != "session.tool.progress";
             if let Ok(mut log) = self.event_log.lock() {
                 log.push_back((seq, event.clone(), replayable));
                 while log.len() > 1024 {
-                    if let Some((_, old, _)) = log.pop_front()
-                        && let Some(old_id) = old["id"].as_str()
+                    // Evict the oldest non-replayable frame first; only if the
+                    // ring is entirely durable does the oldest durable one go.
+                    let victim = log
+                        .iter()
+                        .position(|(_, _, replayable)| !*replayable)
+                        .unwrap_or(0);
+                    let Some((_, old, _)) = log.remove(victim) else {
+                        break;
+                    };
+                    if let Some(old_id) = old["id"].as_str()
                         && let Ok(mut index) = self.event_index.lock()
                     {
                         index.remove(old_id);
@@ -14354,6 +14364,34 @@ mod tests {
         assert!(log[0].0 < log[1].0);
         assert!(log[0].2 && log[1].2);
         assert_eq!(store.event_index.lock().unwrap().len(), 2);
+    }
+
+    /// A long stream of token deltas must not evict the step/tool/durable
+    /// frames a reconnecting client needs. Deltas are rebuilt from `.ended`.
+    #[test]
+    fn token_deltas_do_not_evict_durable_frames() {
+        let store = Store::new();
+        for n in 0..1100 {
+            store.publish("session.text.delta", json!({ "delta": n }));
+        }
+        store.publish_durable(
+            "session.text.ended",
+            json!({ "text": "done", "sessionID": "ses_a" }),
+            "ses_a",
+        );
+        let log = store.event_log.lock().unwrap();
+        assert_eq!(log.len(), 1024);
+        assert!(
+            log.iter()
+                .any(|(_, event, _)| event["type"] == json!("session.text.ended")),
+            "the durable frame must survive the delta flood"
+        );
+        assert!(
+            log.iter()
+                .filter(|(_, event, _)| event["type"] == json!("session.text.delta"))
+                .all(|(_, _, replayable)| !*replayable),
+            "deltas are live-only"
+        );
     }
 
     /// Concurrent publishers can append out of sequence order; spawn appends
