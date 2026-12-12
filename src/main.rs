@@ -35,7 +35,7 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{delete, get, patch, post},
+    routing::{any, delete, get, patch, post},
 };
 use futures::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -6693,8 +6693,17 @@ async fn session_wait(State(store): State<Store>, Path(id): Path<String>) -> Res
     axum::http::StatusCode::NO_CONTENT.into_response()
 }
 
-async fn session_terminals_empty() -> Json<Value> {
-    Json(json!({ "data": [] }))
+/// Ante has no PTY. Say so instead of answering an empty terminal list: Rune's
+/// Terminal pane otherwise opens and does nothing, which reads as a hang.
+async fn pty_unsupported() -> Response {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "message": "Persistent terminals are not supported by antex.",
+            "type": "rpc.unavailable"
+        })),
+    )
+        .into_response()
 }
 
 /// `POST /api/session/{id}/shell` — `!command` in the composer.
@@ -11054,7 +11063,12 @@ async fn main() {
         .route("/api/mcp/resource", get(mcp_resources_empty))
         .route(
             "/api/experimental/session/{id}/terminal",
-            get(session_terminals_empty).post(session_terminals_empty),
+            any(pty_unsupported),
+        )
+        .route("/api/experimental/persistent-pty", any(pty_unsupported))
+        .route(
+            "/api/experimental/persistent-pty/{*rest}",
+            any(pty_unsupported),
         )
         .route("/api/fs/list", get(fs_list))
         .route("/api/fs/find", get(fs_find))
@@ -14484,6 +14498,15 @@ mod tests {
             malformed_args: None,
             signature: None,
         }
+    }
+
+    #[tokio::test]
+    async fn terminal_routes_report_unsupported() {
+        let response = pty_unsupported().await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::NOT_IMPLEMENTED
+        );
     }
 
     #[tokio::test]
