@@ -2423,7 +2423,9 @@ impl Store {
                         && runtime
                             .pending
                             .try_lock()
-                            .map(|queue| queue.values().all(Vec::is_empty))
+                            .map(|queues| {
+                                !session_has_queued(&queues, runtime.session.as_deref())
+                            })
                             .unwrap_or(false)
                         && runtime
                             .ante
@@ -2516,6 +2518,20 @@ fn runtime_idle() -> Option<std::time::Duration> {
     (seconds > 0).then(|| std::time::Duration::from_secs(seconds))
 }
 
+/// Whether `session` itself has queued prompts. `pending` is shared by every
+/// runtime; looking at the whole map made one session's queue keep every idle
+/// runtime alive and blocked its eviction.
+fn session_has_queued(
+    queues: &HashMap<String, Vec<Value>>,
+    session: Option<&str>,
+) -> bool {
+    session.is_some_and(|session| {
+        queues
+            .get(session)
+            .is_some_and(|items| !items.is_empty())
+    })
+}
+
 /// Retire runtimes that have been idle for `ANTEX_RUNTIME_IDLE_SECS` (default
 /// 30 minutes). A running turn, a queued prompt or a live shell keeps its
 /// runtime; everything else can be rebuilt on the next request.
@@ -2541,7 +2557,7 @@ async fn runtime_reaper(store: Store) {
             let queued = runtime
                 .pending
                 .lock()
-                .map(|queue| queue.values().any(|items| !items.is_empty()))
+                .map(|queues| session_has_queued(&queues, runtime.session.as_deref()))
                 .unwrap_or(true);
             if queued {
                 continue;
@@ -6354,7 +6370,10 @@ fn capabilities() -> Value {
         "jobs": false,
         "automations": false,
         "fsRead": true,
-        "fsWrite": true,
+        // `/api/experimental/fs/write` only accepts the uploads directory; it
+        // is not the upstream "write any path under the location" route.
+        "fsWrite": false,
+        "fsWriteUploads": true,
         "inbox": true,
         "forms": true,
         "permissions": true,
@@ -7954,6 +7973,36 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
         return (
             axum::http::StatusCode::BAD_REQUEST,
             Json(json!({ "message": format!("unknown session id: {id}") })),
+        )
+            .into_response();
+    }
+    // A shell, rewind or fork holds an `OpSender` and waits for an answer that
+    // can take minutes. Unlinking the archive under it lets Ante write its final
+    // snapshot into a path that is already gone (or rebuild the directory).
+    let shell_waiting = store
+        .ante
+        .shell_waits
+        .lock()
+        .map(|waits| !waits.is_empty())
+        .unwrap_or(true);
+    let rewind_waiting = store
+        .ante
+        .rewind_wait
+        .lock()
+        .map(|wait| wait.is_some())
+        .unwrap_or(true);
+    let fork_waiting = store
+        .ante
+        .fork_wait
+        .lock()
+        .map(|wait| wait.is_some())
+        .unwrap_or(true);
+    if shell_waiting || rewind_waiting || fork_waiting {
+        return (
+            axum::http::StatusCode::CONFLICT,
+            Json(json!({
+                "message": "this session has a shell, rewind or fork in flight; finish it before deleting"
+            })),
         )
             .into_response();
     }
@@ -14044,6 +14093,8 @@ mod tests {
         assert_eq!(answer.0["capabilities"]["worktree"], json!(false));
         assert_eq!(answer.0["capabilities"]["vcs"], json!(true));
         assert_eq!(answer.0["capabilities"]["fsRead"], json!(true));
+        assert_eq!(answer.0["capabilities"]["fsWrite"], json!(false));
+        assert_eq!(answer.0["capabilities"]["fsWriteUploads"], json!(true));
         assert_eq!(answer.0["capabilities"]["inbox"], json!(true));
         assert_eq!(answer.0["capabilities"]["forms"], json!(true));
     }
@@ -14365,6 +14416,28 @@ mod tests {
             malformed_args: None,
             signature: None,
         }
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_with_a_live_shell_is_refused() {
+        let store = Store::new();
+        store
+            .ante
+            .shell_waits
+            .lock()
+            .unwrap()
+            .insert("op_shell".to_string(), json!({ "sessionID": "ses_a" }));
+        let response = session_delete(State(store), Path("ses_a".to_string())).await;
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn a_queue_belongs_to_its_own_session() {
+        let mut queues = HashMap::new();
+        queues.insert("ses_a".to_string(), vec![json!({ "id": "msg_a" })]);
+        assert!(session_has_queued(&queues, Some("ses_a")));
+        assert!(!session_has_queued(&queues, Some("ses_b")));
+        assert!(!session_has_queued(&queues, None));
     }
 
     #[test]
