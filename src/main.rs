@@ -6510,14 +6510,21 @@ async fn location_get(Query(params): Query<HashMap<String, String>>) -> Json<Val
 
 /// `@` completion walks the working tree, so this reads the real filesystem —
 /// Ante has no file API of its own to proxy.
-fn fs_entries(dir: &std::path::Path, limit: usize) -> Vec<Value> {
+fn fs_entries(
+    dir: &std::path::Path,
+    limit: usize,
+    relative_to: Option<&std::path::Path>,
+) -> Vec<Value> {
     let mut entries: Vec<Value> = Vec::new();
     if let Ok(read) = std::fs::read_dir(dir) {
         for entry in read.flatten() {
             let path = entry.path();
             let kind = if path.is_dir() { "directory" } else { "file" };
+            let shown = relative_to
+                .and_then(|root| path.strip_prefix(root).ok())
+                .unwrap_or(path.as_path());
             entries.push(json!({
-                "path": path.to_string_lossy(),
+                "path": shown.to_string_lossy(),
                 "type": kind,
             }));
             if entries.len() >= limit {
@@ -7090,6 +7097,11 @@ async fn fs_list(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let base = fs_root(&params);
+    let relative_to = params
+        .get("location[directory]")
+        .or_else(|| params.get("directory"))
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
     // The picker retries the same directory while it is open. If the first read
     // is stuck in `read_dir`, do not stack more blocked threads behind it, and
     // do not pretend the folder is empty: an empty array is a valid listing.
@@ -7103,8 +7115,8 @@ async fn fs_list(
                 .into_response();
         }
     };
-    let listing = fs_list_within(base.clone(), claim, FS_LIST_TIMEOUT, |path| {
-        fs_entries(path, 500)
+    let listing = fs_list_within(base.clone(), claim, FS_LIST_TIMEOUT, move |path| {
+        fs_entries(path, 500, relative_to.as_deref())
     })
     .await;
     match listing {
@@ -7278,9 +7290,19 @@ async fn fs_find(
         .unwrap_or(50)
         .min(500);
     let root = fs_root(&params);
+    let relative_to = params
+        .get("location[directory]")
+        .or_else(|| params.get("directory"))
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
     // Walking a tree is blocking work; keep it off the async worker.
     let found = tokio::task::spawn_blocking(move || {
-        fs_find_scan(std::path::Path::new(&root), &query, limit)
+        fs_find_scan(
+            std::path::Path::new(&root),
+            &query,
+            limit,
+            relative_to.as_deref(),
+        )
     })
     .await
     .unwrap_or_default();
@@ -7289,7 +7311,12 @@ async fn fs_find(
 
 /// Depth- and entry-bounded search. The caps are what keep a stray `@` from
 /// walking the whole disk; `fs_find` runs this on the blocking pool.
-fn fs_find_scan(root: &std::path::Path, query: &str, limit: usize) -> Vec<Value> {
+fn fs_find_scan(
+    root: &std::path::Path,
+    query: &str,
+    limit: usize,
+    relative_to: Option<&std::path::Path>,
+) -> Vec<Value> {
     const MAX_DEPTH: usize = 6;
     const MAX_VISITED: usize = 50_000;
     let mut found: Vec<Value> = Vec::new();
@@ -7314,8 +7341,11 @@ fn fs_find_scan(root: &std::path::Path, query: &str, limit: usize) -> Vec<Value>
             }
             let is_dir = path.is_dir();
             if name.to_lowercase().contains(query) {
+                let shown = relative_to
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(path.as_path());
                 found.push(json!({
-                    "path": path.to_string_lossy(),
+                    "path": shown.to_string_lossy(),
                     "type": if is_dir { "directory" } else { "file" },
                 }));
                 if found.len() >= limit {
@@ -11388,6 +11418,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fs_entries_are_relative_to_the_location() {
+        let root = std::env::temp_dir().join(format!("antex-fs-rel-{}", std::process::id()));
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).expect("temp dir");
+        std::fs::write(sub.join("file.txt"), b"x").expect("file");
+        let entries = fs_entries(&sub, 10, Some(&root));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["path"], json!("sub/file.txt"));
+        assert_eq!(entries[0]["type"], json!("file"));
+    }
+
+    #[test]
     fn fs_root_joins_a_relative_path_under_the_location() {
         let mut params = HashMap::new();
         params.insert("location[directory]".to_string(), "/repo".to_string());
@@ -14554,8 +14596,14 @@ mod tests {
         for index in 0..3 {
             std::fs::write(dir.join(format!("hit-{index}.txt")), b"x").expect("file");
         }
-        let found = fs_find_scan(&dir, "hit", 2);
+        let found = fs_find_scan(&dir, "hit", 2, Some(&dir));
         assert_eq!(found.len(), 2);
+        assert!(
+            found
+                .iter()
+                .all(|item| !item["path"].as_str().unwrap_or("").starts_with('/')),
+            "Rune expects paths relative to the workspace root"
+        );
 
     }
 
