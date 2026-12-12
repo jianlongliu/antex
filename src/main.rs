@@ -11440,12 +11440,13 @@ async fn main() {
 /// the client's next error names the shape that is actually wanted.
 async fn fallback(req: axum::extract::Request) -> Response {
     // A read nobody implemented can honestly answer "empty": every caller of
-    // these panels treats an empty list as "nothing here". A write cannot: a 200
-    // tells the client it succeeded, and the mobile client then believes a
-    // command, a background move or a push registration actually happened. Keep
-    // the empty read fallback for TUI compatibility, but let unsupported writes
-    // say 404 out loud.
-    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+    // these legacy panels treats an empty list as "nothing here". A write, or an
+    // unknown experimental endpoint, cannot: a 200 tells a probing client the
+    // feature exists, and Rune then opens a pane that can never work. Keep the
+    // empty read fallback for the TUI's legacy routes, but say 404 for writes and
+    // for `/api/experimental/*`.
+    let experimental = req.uri().path().starts_with("/api/experimental/");
+    if experimental || !matches!(*req.method(), Method::GET | Method::HEAD) {
         return unsupported_route(format!(
             "{} {} is not implemented by antex.",
             req.method(),
@@ -14772,6 +14773,30 @@ mod tests {
 
         let voice = experimental_voice_models().await.0;
         assert_eq!(voice["data"]["models"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn unknown_experimental_reads_are_404_not_fake_success() {
+        let request = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri("/api/experimental/browser/state")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = fallback(request).await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::NOT_FOUND
+        );
+
+        let legacy = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri("/api/legacy/panel")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        assert_eq!(
+            fallback(legacy).await.status(),
+            axum::http::StatusCode::OK
+        );
     }
 
     #[tokio::test]
