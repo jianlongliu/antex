@@ -2660,6 +2660,28 @@ impl Store {
         Some(item)
     }
 
+    /// The step boundary already told the client this prompt was delivered, so
+    /// it must not survive in `pending.json`: a restart rewrites held entries to
+    /// `queue` and would run the same prompt again.
+    fn forget_pending(&self, session: &str, inbox_id: &str) {
+        let key = self.canonical_session(session);
+        let removed = self
+            .pending
+            .lock()
+            .map(|mut queues| {
+                queues.get_mut(&key).is_some_and(|queue| {
+                    let before = queue.len();
+                    queue.retain(|item| item["id"] != inbox_id);
+                    queue.len() != before
+                })
+            })
+            .unwrap_or(false);
+        if removed {
+            self.forget_sent(inbox_id);
+            self.save_pending();
+        }
+    }
+
     /// What Ante will be handed for this prompt: the text we staged, which is
     /// the user's own plus a mention per pasted image. `None` for a prompt we
     /// never staged, which the caller reads off the payload instead.
@@ -4840,6 +4862,7 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
                     for inbox_id in &acked {
                         log_line(&format!("ante: 消息 {inbox_id} 送达（模型开始读）"));
                         store.mark_delivered(inbox_id);
+                        store.forget_pending(&session, inbox_id);
                         store.publish_durable(
                             "session.inbox.delivered",
                             json!({ "inboxID": inbox_id.as_str(), "sessionID": session }),
@@ -14530,6 +14553,22 @@ mod tests {
         assert!(store.try_runtime_for("ses_a").is_err());
         store.end_deleting("ses_a");
         assert!(!store.is_deleting("ses_a"));
+    }
+
+    #[test]
+    fn a_delivered_prompt_leaves_the_hold_queue() {
+        let store = Store::new();
+        store.pending.lock().unwrap().insert(
+            "ses_a".to_string(),
+            vec![json!({
+                "id": "msg_a",
+                "sessionID": "ses_a",
+                "delivery": "steer",
+                "payload": { "text": "hello" },
+            })],
+        );
+        store.forget_pending("ses_a", "msg_a");
+        assert!(store.queued("ses_a").is_empty());
     }
 
     #[test]
