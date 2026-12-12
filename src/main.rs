@@ -2867,6 +2867,48 @@ impl Store {
         Some(id)
     }
 
+    /// The prompt a session still holds, by its inbox id. A resume's guard needs
+    /// it after the echo was swallowed: the client reconnected its event stream
+    /// to make the switch, so the `message.updated` sent when the prompt was
+    /// accepted went out while it was gone, and the replayed `UserInput` is
+    /// dropped with the rest of the history. Republishing from the held copy is
+    /// what keeps the transcript from starting at the answer.
+    fn pending_item(&self, session: &str, inbox_id: &str) -> Option<Value> {
+        let key = self.canonical_session(session);
+        let queues = self.pending.lock().ok()?;
+        queues.get(&key)?
+            .iter()
+            .find(|item| item["id"] == inbox_id)
+            .cloned()
+    }
+
+    /// Put a prompt the resume guard swallowed back on the live stream. The
+    /// client reconnected to make the switch, so the `message.updated` sent when
+    /// the prompt was accepted went out while it was gone; the echo that would
+    /// have redrawn it is dropped with the replay. Returns whether the prompt
+    /// was still held — once it is gone the client already has the row.
+    fn republish_handed(&self, session: &str, inbox_id: &str) -> bool {
+        let Some(item) = self.pending_item(session, inbox_id) else {
+            return false;
+        };
+        let user = json!({
+            "id": inbox_id,
+            "type": "user",
+            "text": item["payload"]["text"],
+            "files": item["payload"]["files"],
+            "agents": item["payload"]["agents"],
+            "skills": item["payload"]["skills"],
+            "time": item["time"],
+        });
+        self.publish("message.updated", json!({ "sessionID": session, "info": user }));
+        self.publish_durable(
+            "session.inbox.enqueued",
+            json!({ "inboxID": inbox_id, "sessionID": session, "item": item }),
+            session,
+        );
+        true
+    }
+
     /// Note a prompt *we* handed over as taken, without waiting for Ante's echo
     /// of the text. The one caller is a resume's guard lifting on its own turn:
     /// the echo arrives just before that turn and is swallowed with the replay,
@@ -4615,6 +4657,13 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             // guard says it instead. The step boundary publishes `delivered`.
             Replay::Ours { session, inbox } => {
                 log_line(&format!("ante: 消息 {inbox} 随恢复的回合被收下（回显被重放吞了）"));
+                // The prompt's `message.updated` went out when it was accepted,
+                // while the client was reconnecting to switch sessions; a cold
+                // stream does not replay the ring, and the replayed echo is
+                // dropped as history. Put the user's own row back on the live
+                // stream here — after this the turn's first step follows, and
+                // the client would otherwise show only the answer.
+                store.republish_handed(&session, &inbox);
                 store.ack_handed(&session, &inbox);
                 false
             }
@@ -13460,6 +13509,53 @@ mod tests {
             Some("op_new"),
         );
         assert!(matches!(fresh, Replay::Pass));
+    }
+
+    /// A prompt accepted just before a resume is put back on the live stream
+    /// when the guard lifts: the client's stream was reconnecting when the
+    /// prompt went out, and the replayed echo is dropped as history. Without
+    /// this the transcript starts at the answer.
+    #[test]
+    fn a_resumed_prompt_is_put_back_on_the_live_stream() {
+        let store = Store::new();
+        let mut feed = store.events.subscribe();
+        store.pending.lock().unwrap().insert(
+            "ses_a".to_string(),
+            vec![json!({
+                "id": "msg_a",
+                "sessionID": "ses_a",
+                "time": { "created": 1 },
+                "type": "user",
+                "payload": {
+                    "text": "hello",
+                    "staged_text": "hello",
+                    "files": [],
+                    "agents": [],
+                    "skills": [],
+                },
+                "delivery": "steer",
+            })],
+        );
+
+        assert!(store.republish_handed("ses_a", "msg_a"));
+
+        let mut seen = Vec::new();
+        while let Ok(event) = feed.try_recv() {
+            seen.push(event);
+        }
+        let message = seen
+            .iter()
+            .find(|event| event["type"] == json!("message.updated"))
+            .expect("the user's own row must come back");
+        assert_eq!(message["data"]["info"]["id"], json!("msg_a"));
+        assert_eq!(message["data"]["info"]["text"], json!("hello"));
+        assert!(
+            seen.iter()
+                .any(|event| event["type"] == json!("session.inbox.enqueued")),
+            "the inbox entry tells the client where the row belongs"
+        );
+        // Nothing held means the client already has the row.
+        assert!(!store.republish_handed("ses_a", "msg_other"));
     }
 
     /// A shell switch arms a shell guard, not a turn guard: its own output lifts
