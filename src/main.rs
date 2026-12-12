@@ -1842,6 +1842,14 @@ impl Ante {
         }
     }
 
+    /// Drop a mapping whose `op` never reached Ante, so a later id reuse cannot
+    /// claim it.
+    fn forget_turning(&self, op_id: &str) {
+        if let Ok(mut turning) = self.turning.lock() {
+            turning.remove(op_id);
+        }
+    }
+
     fn take_pending_turn(&self, turn: &str) -> Option<String> {
         self.turning.lock().ok()?.remove(turn)
     }
@@ -2793,6 +2801,19 @@ impl Store {
             item["delivery"] = json!(delivery);
         }
         self.save_pending();
+    }
+
+    /// A prompt whose op never reached Ante goes back to the queue. Without the
+    /// event the client keeps drawing it as steered; without the label change a
+    /// reconnect never picks it up.
+    fn requeue_failed_prompt(&self, session: &str, inbox_id: &str, why: &str) {
+        self.set_delivery(session, inbox_id, "queue");
+        self.publish_durable(
+            "session.inbox.delivery.changed",
+            json!({ "sessionID": session, "inboxID": inbox_id, "delivery": "queue" }),
+            session,
+        );
+        log_line(&format!("ante: {why}；{inbox_id} 放回队列等重连"));
     }
 
     /// Take back every prompt this session holds that was handed to a session
@@ -9546,14 +9567,16 @@ async fn flush_queue(store: &Store, session: &str) -> bool {
     };
     let _attach = store.ante.attach_gate.lock().await;
     let input = ante_sdk::protocol::op_msg(Op::UserInput(text));
-    store.ante.note_turning(&input.id.to_string(), &inbox_id);
+    let input_id = input.id.to_string();
+    store.ante.note_turning(&input_id, &inbox_id);
     if store.ante.live_id().as_deref() != Some(session) {
         attach_session(store, &ops, session, current_permission_mode(store, session), &input.id, &inbox_id, ReplayKind::Turn)
             .await;
     }
     if let Err(err) = ops.send(input).await {
-        log_line(&format!("ante: 排队消息发送失败：{err}"));
-        store.set_delivery(session, &inbox_id, "queue");
+        store.ante.clear_replay_guard(&input_id);
+        store.ante.forget_turning(&input_id);
+        store.requeue_failed_prompt(session, &inbox_id, &format!("排队消息发送失败：{err}"));
         return false;
     }
     log_line(&format!("ante: 排队消息 {inbox_id} 交给 Ante"));
@@ -9692,10 +9715,11 @@ async fn session_inbox_update(
                 Op::UserInput(text)
             };
             let input = ante_sdk::protocol::op_msg(op);
-            store.ante.note_turning(&input.id.to_string(), &inbox_id);
+            let input_id = input.id.to_string();
+            store.ante.note_turning(&input_id, &inbox_id);
             if let Err(err) = ops.send(input).await {
-                log_line(&format!("ante: 排队消息插嘴失败：{err}"));
-                store.set_delivery(&id, &inbox_id, "queue");
+                store.ante.forget_turning(&input_id);
+                store.requeue_failed_prompt(&id, &inbox_id, &format!("排队消息插嘴失败：{err}"));
                 return axum::http::StatusCode::NO_CONTENT;
             }
             store.publish_durable(
@@ -9705,8 +9729,7 @@ async fn session_inbox_update(
             );
         }
         None => {
-            store.set_delivery(&id, &inbox_id, "queue");
-            log_line("ante: 与 Ante 未连接，排队消息没送出去");
+            store.requeue_failed_prompt(&id, &inbox_id, "与 Ante 未连接，排队消息没送出去");
         }
     }
     axum::http::StatusCode::NO_CONTENT
@@ -10100,7 +10123,8 @@ async fn session_prompt(
                 // resumed conversation before it gets to this `UserInput`, and
                 // the guard drops that replay until the turn this op id starts.
                 let input = ante_sdk::protocol::op_msg(Op::UserInput(staged.clone()));
-                store.ante.note_turning(&input.id.to_string(), &user_id);
+                let input_id = input.id.to_string();
+                store.ante.note_turning(&input_id, &user_id);
                 let fresh = store.ante.resumable_archive_of(&id).is_none();
                 attach_session(&store, &ops, id, mode, &input.id, &user_id, ReplayKind::Turn).await;
                 if fresh {
@@ -10117,14 +10141,18 @@ async fn session_prompt(
                     }
                 }
                 if let Err(err) = ops.send(input).await {
-                    log_line(&format!("ante: 消息发送失败：{err}"));
+                    store.ante.clear_replay_guard(&input_id);
+                    store.ante.forget_turning(&input_id);
+                    store.requeue_failed_prompt(&id, &user_id, &format!("消息发送失败：{err}"));
                 }
             } else if delivery == "steer" && store.ante.busy() {
                 // `Ctrl+S` / plain Enter while a turn is running: Ante's `Steer`
                 // folds the text into that turn instead of queueing it behind.
                 match ops.send(ante_sdk::protocol::op_msg(Op::Steer(staged.clone()))).await {
                     Ok(()) => log_line("ante: 插嘴（Steer）——并进正在跑的这一轮"),
-                    Err(err) => log_line(&format!("ante: 插嘴发送失败：{err}")),
+                    Err(err) => {
+                        store.requeue_failed_prompt(&id, &user_id, &format!("插嘴发送失败：{err}"));
+                    }
                 }
             } else {
                 // Same session, nothing to switch: the agent may still have
@@ -10132,9 +10160,12 @@ async fn session_prompt(
                 let update = SessionUpdate { permission_mode: Some(mode), ..Default::default() };
                 let _ = ops.send(ante_sdk::protocol::op_msg(Op::UpdateSession(update))).await;
                 let input = ante_sdk::protocol::op_msg(Op::UserInput(staged.clone()));
-                store.ante.note_turning(&input.id.to_string(), &user_id);
+                let input_id = input.id.to_string();
+                store.ante.note_turning(&input_id, &user_id);
                 if let Err(err) = ops.send(input).await {
-                    log_line(&format!("ante: 消息发送失败：{err}"));
+                    store.ante.clear_replay_guard(&input_id);
+                    store.ante.forget_turning(&input_id);
+                    store.requeue_failed_prompt(&id, &user_id, &format!("消息发送失败：{err}"));
                 }
             }
             if let Ok(mut slot) = store.ante.last_user.lock() {
@@ -13592,6 +13623,39 @@ mod tests {
         );
         // Nothing held means the client already has the row.
         assert!(!store.republish_handed("ses_a", "msg_other"));
+    }
+
+    /// A prompt whose op never reached Ante must become queued again, with the
+    /// event that tells the client the delivery label changed. Otherwise it is
+    /// stuck as `steer`: not delivered, not retried, and not cancelable.
+    #[test]
+    fn a_failed_send_puts_the_prompt_back_in_the_queue() {
+        let store = Store::new();
+        let mut feed = store.events.subscribe();
+        store.pending.lock().unwrap().insert(
+            "ses_a".to_string(),
+            vec![json!({
+                "id": "msg_a",
+                "sessionID": "ses_a",
+                "time": { "created": 1 },
+                "type": "user",
+                "payload": { "text": "hello" },
+                "delivery": "steer",
+            })],
+        );
+
+        store.requeue_failed_prompt("ses_a", "msg_a", "pipe closed");
+
+        assert_eq!(store.queued("ses_a")[0]["delivery"], json!("queue"));
+        let mut seen = Vec::new();
+        while let Ok(event) = feed.try_recv() {
+            seen.push(event);
+        }
+        let changed = seen
+            .iter()
+            .find(|event| event["type"] == json!("session.inbox.delivery.changed"))
+            .expect("the client must learn that the prompt is queued again");
+        assert_eq!(changed["data"]["delivery"], json!("queue"));
     }
 
     /// A shell switch arms a shell guard, not a turn guard: its own output lifts
