@@ -25,6 +25,33 @@ use crate::Store;
 /// of turning a preview into a multi-megabyte response.
 const MAX_READ_BYTES: u64 = 16 << 20;
 
+/// Media elements still load the bytes; a browser that opens the response as a
+/// page gets a sandboxed, inert document. Same policy as upstream's
+/// `ContentHeaders.download()`.
+const CONTENT_SECURITY_POLICY: &str =
+    "default-src 'none'; img-src 'self'; media-src 'self'; sandbox";
+
+fn content_disposition(path: &str) -> String {
+    let name = FsPath::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if name.is_empty() {
+        return "attachment".to_string();
+    }
+    let fallback: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii() && !ch.is_ascii_control() && ch != '"' && ch != '\\' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("attachment; filename=\"{fallback}\"")
+}
+
 pub fn routes(router: Router<Store>) -> Router<Store> {
     router.route("/api/fs/read/{*path}", get(read))
 }
@@ -63,12 +90,15 @@ fn content_type(path: &str) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
         Some("pdf") => "application/pdf",
         Some("json") => "application/json",
-        Some("html" | "htm") => "text/html; charset=utf-8",
+        // Documents, scripts and SVG are served as inert text, never as a
+        // page on the server's origin. Rune/desktop clients read bytes and
+        // pick their own type from the path; a browser gets a download.
+        Some("html" | "htm" | "svg" | "js" | "mjs" | "jsx" | "ts" | "tsx") => {
+            "text/plain; charset=utf-8"
+        }
         Some("css") => "text/css; charset=utf-8",
-        Some("js" | "mjs" | "ts" | "tsx" | "jsx") => "text/javascript; charset=utf-8",
         Some("md" | "markdown" | "txt" | "toml" | "yaml" | "yml" | "rs" | "sh") => {
             "text/plain; charset=utf-8"
         }
@@ -136,12 +166,25 @@ async fn read(Path(path): Path<String>, Query(params): Query<HashMap<String, Str
             return error(StatusCode::GATEWAY_TIMEOUT, "file read timed out");
         }
     };
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, content_type)],
-        Body::from(bytes),
-    )
-        .into_response()
+    let mut headers = header::HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(content_type),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        header::HeaderValue::from_str(&content_disposition(&path))
+            .unwrap_or_else(|_| header::HeaderValue::from_static("attachment")),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("content-security-policy"),
+        header::HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    (StatusCode::OK, headers, Body::from(bytes)).into_response()
 }
 
 #[cfg(test)]
@@ -174,6 +217,40 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), usize::MAX).await.expect("body");
         assert_eq!(&body[..], b"hello");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn html_is_served_as_a_sandboxed_download() {
+        let dir = temp_dir("html");
+        std::fs::write(dir.join("evil.html"), b"<script>alert(1)</script>").expect("write");
+        let response = read(Path("evil.html".to_string()), params(&dir)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
+        assert!(
+            headers
+                .get(header::CONTENT_DISPOSITION)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("attachment"))
+        );
+        assert_eq!(
+            headers
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|value| value.to_str().ok()),
+            Some("nosniff")
+        );
+        assert!(
+            headers
+                .get("content-security-policy")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.contains("sandbox"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

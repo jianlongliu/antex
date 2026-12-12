@@ -2906,6 +2906,11 @@ impl Store {
             json!({ "inboxID": inbox_id, "sessionID": session, "item": item }),
             session,
         );
+        // Ante already accepted this prompt (the guard is lifting on its own
+        // `UserInput`), so it is no longer queued. Leaving it in `pending` makes
+        // `/inbox` report a delivered prompt as pending and lets a restart
+        // replay it as a fresh queued prompt.
+        self.take_queued(session, inbox_id);
         true
     }
 
@@ -10162,6 +10167,23 @@ async fn session_prompt(
 /// that reconnects with `Last-Event-ID` gets the frames after it before the live
 /// feed resumes — the mobile EventSource sends that header, and the desktop
 /// client's REST snapshot still covers the case where the ring has rolled over.
+/// The replayable frames after `last`, oldest first. The ring is appended under
+/// separate locks, so concurrent publishers can interleave; sorting here keeps
+/// both the replay and the live cursor monotonic.
+fn replay_frames(
+    log: &std::collections::VecDeque<(u64, Value, bool)>,
+    last: u64,
+) -> (Vec<(u64, Value)>, u64) {
+    let mut replayed: Vec<(u64, Value)> = log
+        .iter()
+        .filter(|(seq, _, replayable)| *replayable && *seq > last)
+        .map(|(seq, event, _)| (*seq, event.clone()))
+        .collect();
+    replayed.sort_by_key(|(seq, _)| *seq);
+    let cursor = replayed.last().map(|(seq, _)| *seq).unwrap_or(last);
+    (replayed, cursor)
+}
+
 async fn events(
     State(store): State<Store>,
     headers: HeaderMap,
@@ -10194,14 +10216,7 @@ async fn events(
                 "sse: Last-Event-ID {last} 已在环形缓冲之外，客户端需要走 REST 快照"
             ));
         }
-        for (seq, event, replayable) in log.iter() {
-            if *replayable && *seq > last {
-                replayed.push((*seq, event.clone()));
-            }
-        }
-        if let Some((seq, _)) = replayed.last() {
-            cursor = *seq;
-        }
+        (replayed, cursor) = replay_frames(&log, last);
     }
     let connected = json!({
         "id": "evt_0", "type": "server.connected", "created": now_ms(), "data": {},
@@ -13554,6 +13569,10 @@ mod tests {
                 .any(|event| event["type"] == json!("session.inbox.enqueued")),
             "the inbox entry tells the client where the row belongs"
         );
+        assert!(
+            store.queued("ses_a").is_empty(),
+            "a prompt Ante has accepted must not stay queued for a restart to replay"
+        );
         // Nothing held means the client already has the row.
         assert!(!store.republish_handed("ses_a", "msg_other"));
     }
@@ -14110,6 +14129,23 @@ mod tests {
         assert!(log[0].0 < log[1].0);
         assert!(log[0].2 && log[1].2);
         assert_eq!(store.event_index.lock().unwrap().len(), 2);
+    }
+
+    /// Concurrent publishers can append out of sequence order; spawn appends
+    /// under one lock, then a second lock. Replay must still be monotonic, or a
+    /// reconnect sends a frame twice and the client appends its delta again.
+    #[test]
+    fn replay_frames_follow_the_sequence_not_the_ring_order() {
+        let mut log = std::collections::VecDeque::new();
+        log.push_back((2, json!({ "type": "two" }), true));
+        log.push_back((1, json!({ "type": "one" }), true));
+        log.push_back((3, json!({ "type": "skip" }), false));
+        let (frames, cursor) = replay_frames(&log, 0);
+        assert_eq!(
+            frames.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(cursor, 2, "the live cursor follows the highest replayed frame");
     }
 
     /// The client moves a prompt to the transcript's end when it sees
