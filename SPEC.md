@@ -1,7 +1,7 @@
 # SPEC
 
 Status: 2026-12-12. This is the stable contract. Current work and verification status live in
-[`PROGRESS.md`](PROGRESS.md); install/user instructions in [`README.md`](README.md); engineering
+[`STATUS.md`](STATUS.md); install/user instructions in [`README.md`](README.md); engineering
 detail in [`docs/implementation.md`](docs/implementation.md).
 
 ## 1. Scope
@@ -74,24 +74,24 @@ The wire protocol is opencode v2 HTTP/SSE with additive antex extensions.
 - Client smoke as applicable: TUI boot/prompt, Android pairing/prompt, Rune session/Review/Open
   file/Terminal.
 - Nothing is reported as done unless it was exercised end to end; unverified items stay in
-  `PROGRESS.md` under the unverified/known-limitations section.
+  `STATUS.md` under the unverified/known-limitations section.
 
 ## 6. Deferred and non-goals
 
 - **Rune Browser**: deferred. Rune renders locally but remote servers require an authenticated
   server-side tunnel (`browser.proxy.required`). Implementing A (legacy tunnel) is 1,200–1,700
-  lines plus egress security; B/C are no-go. See `PROGRESS.md`.
+  lines plus egress security; B/C are no-go. See `STATUS.md`.
 - **Rune client changes**: not allowed. Browser needs a server tunnel, not a Rune patch.
 - **worktree / artifacts / media / jobs / automations**: capabilities false until implemented.
 - **Ante TUI reconnect UI**: Ante's SSE reconnect is a plain `Info` event with no visible TUI state;
-  tracked in `PROGRESS.md`, not fixable in antex without an upstream change or watcher.
+  tracked in `STATUS.md`, not fixable in antex without an upstream change or watcher.
 - **Full terminal handoff/shutdown/read, OSC title, >2 MiB replay**: not done.
 
 ## 7. Change process
 
-- Contract/scope/invariant change: update this file and `PROGRESS.md` in the same commit; record
+- Contract/scope/invariant change: update this file and `STATUS.md` in the same commit; record
   irreversible decisions in an ADR or the relevant doc.
-- Task progress: update only `PROGRESS.md`.
+- Task progress: update only `STATUS.md`.
 - Implementation detail: `docs/implementation.md`; client patches: `docs/client-patches.md`; traps:
   `docs/pitfalls.md`.
 - Do not create a second SPEC/TODO/PROGRESS file. If code and SPEC disagree, fix one or the other in

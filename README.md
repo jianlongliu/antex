@@ -802,7 +802,7 @@ Documentation is split by subject:
 | [`docs/client-patches.md`](docs/client-patches.md) | Every client patch · what was removed from the UI and why · following upstream |
 | [`docs/rune.md`](docs/rune.md) | Rune desktop: Add server, support matrix, capabilities |
 | [`SPEC.md`](SPEC.md) | Engineering contract: scope, clients, invariants, protocol, acceptance |
-| [`PROGRESS.md`](PROGRESS.md) | Living progress: current phase, pending, deferred, known limitations |
+| [`STATUS.md`](STATUS.md) | Living status: current phase, pending, deferred, known limitations |
 
 ## 目录结构
 
@@ -829,7 +829,7 @@ docs/                细节分册（见下表）
 | [`docs/client-patches.md`](docs/client-patches.md) | 客户端补丁清单 · 屏蔽做不了的入口 · 跟上游的步骤 |
 | [`docs/rune.md`](docs/rune.md) | Rune 桌面端：Add server、支持矩阵、capability |
 | [`SPEC.md`](SPEC.md) | 工程契约：范围、客户端、不变量、协议、验收 |
-| [`PROGRESS.md`](PROGRESS.md) | 活进度：当前阶段、待做、暂不做、已知限制 |
+| [`STATUS.md`](STATUS.md) | 活状态：当前阶段、待做、暂不做、已知限制 |
 
 ---
 
