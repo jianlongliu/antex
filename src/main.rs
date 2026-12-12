@@ -9466,14 +9466,28 @@ async fn session_move(Path(_id): Path<String>, Json(_body): Json<Value>) -> Resp
 /// `GET /api/experimental/session/{id}/export` — what `/copy` and `/export` read.
 ///
 /// The same transcript the message route serves, wrapped with the session it
-/// belongs to. Upstream's `sanitize` flag strips absolute paths; this payload is
-/// Ante's own log and is not rewritten, so both spellings answer alike.
+/// belongs to. Upstream's `sanitize` flag strips sensitive fields; this shim does
+/// not implement that, so it refuses the request instead of returning the
+/// unredacted log under a "sanitized" label.
 async fn session_export(
     State(store): State<Store>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, StatusCode> {
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
     if !safe_id(&id) {
-        return Err(StatusCode::NOT_FOUND);
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if params
+        .get("sanitize")
+        .is_some_and(|value| value == "true" || value == "1")
+    {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({
+                "message": "sanitized export is not implemented; uncheck Sanitize sensitive data"
+            })),
+        )
+            .into_response();
     }
     let store = store.session_store(&id);
     let id = store.canonical_session(&id);
@@ -9482,15 +9496,15 @@ async fn session_export(
         info
     } else {
         let fallback_id = id.clone();
-        match run_blocking("session info", move || ante_session_info(&fallback_id)).await? {
-            Some(info) => info,
-            None => {
+        match run_blocking("session info", move || ante_session_info(&fallback_id)).await {
+            Ok(Some(info)) => info,
+            Ok(None) => {
                 let directory = store.dir_for(&id).unwrap_or_else(default_directory);
                 let model = store.current_model();
                 let variant = store.shown_variant();
                 let fallback_archive = archive.clone();
                 let fallback_id = id.clone();
-                run_blocking("session info", move || {
+                match run_blocking("session info", move || {
                     session_info_with_dir(
                         &fallback_id,
                         &derived_title(&fallback_archive),
@@ -9499,15 +9513,23 @@ async fn session_export(
                         &directory,
                     )
                 })
-                .await?
+                .await
+                {
+                    Ok(info) => info,
+                    Err(status) => return status.into_response(),
+                }
             }
+            Err(status) => return status.into_response(),
         }
     };
     info["id"] = json!(id);
     let handed = store.handed_for(&archive);
-    let messages =
-        run_blocking("session export", move || replay_session(&archive, &handed)).await?;
-    Ok(Json(json!({ "data": { "info": info, "messages": messages } })))
+    let messages = match run_blocking("session export", move || replay_session(&archive, &handed)).await
+    {
+        Ok(messages) => messages,
+        Err(status) => return status.into_response(),
+    };
+    Json(json!({ "data": { "info": info, "messages": messages } })).into_response()
 }
 
 /// One session as the stats fold wants it: when it started, Ante's own summary of
@@ -14559,6 +14581,23 @@ mod tests {
             malformed_args: None,
             signature: None,
         }
+    }
+
+    #[tokio::test]
+    async fn sanitized_export_is_refused_instead_of_leaking() {
+        let store = Store::new();
+        let mut query = HashMap::new();
+        query.insert("sanitize".to_string(), "true".to_string());
+        let response = session_export(
+            State(store),
+            Path("ses_a".to_string()),
+            Query(query),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::NOT_IMPLEMENTED
+        );
     }
 
     #[tokio::test]
