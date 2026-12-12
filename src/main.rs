@@ -6674,7 +6674,16 @@ async fn session_wait(State(store): State<Store>, Path(id): Path<String>) -> Res
         // live Ante turn, and a wait for B must not return before A settles.
         // The per-session check covers a queued session whose phase was already
         // recorded but whose global busy flag has not flipped yet.
-        let active = store.ante.busy() || store.ante.execution_active(&id);
+        let queued = store
+            .pending
+            .lock()
+            .map(|queues| {
+                queues.get(&id).is_some_and(|items| {
+                    items.iter().any(|item| item["delivery"] == json!("queue"))
+                })
+            })
+            .unwrap_or(true);
+        let active = store.ante.busy() || store.ante.execution_active(&id) || queued;
         if !active {
             return axum::http::StatusCode::NO_CONTENT.into_response();
         }
