@@ -1,9 +1,9 @@
-# 只出 Arch 包 artifact：不 tag、不建 Release、不碰版本线。
+# 只出构建 artifact（Arch 包 + macOS tar.gz）：不 tag、不建 Release、不碰版本线。
 #
 # 触发：Actions 页面 Run workflow，或
 #   gh workflow run package.yml --ref <branch>
 #
-# 包版本会带上提交号（2026.12.11rc2.git.<sha>），避免 artifact 看起来像正式 rc2。
+# 版本会带上提交号（2026.12.11rc2.git.<sha>），避免 artifact 看起来像正式 rc2。
 name: package
 
 on:
@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: package-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   arch:
@@ -63,4 +63,46 @@ jobs:
         with:
           name: arch-pkg
           path: build/*.pkg.tar.zst
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: 编译垫片
+        run: cargo build --release --locked
+
+      - name: 编译魔改客户端
+        run: |
+          cd vendor/opencode
+          bun install --frozen-lockfile
+          cd packages/cli
+          export OPENCODE_VERSION="$(grep -m1 '"version"' ../../package.json | sed 's/.*"version": *"\([^"]*\)".*/\1/')"
+          bun run script/build.ts --single --skip-web-ui
+
+      - name: 打包 macOS arm64 tar.gz
+        run: |
+          set -eu
+          ver=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          short=$(git rev-parse --short=7 HEAD)
+          name="antex-${ver}.git.${short}-macos-arm64"
+          mkdir -p "dist/$name/bin"
+          cp target/release/antex "dist/$name/bin/antex"
+          client=$(ls vendor/opencode/packages/cli/dist/cli-darwin-*/bin/opencode)
+          cp "$client" "dist/$name/bin/antex-tui"
+          ln -s antex-tui "dist/$name/bin/opencode2"
+          cp README.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          ls -l dist/*.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.tar.gz
           if-no-files-found: error
