@@ -34,10 +34,12 @@
 6. **Open file UI 复验**：`fs/list`/`fs/find` 已改为 `location[directory]` + workspace 相对路径；重启后确认目录可逐级展开、搜索从项目根开始。
 7. **fs/read Range/ETag**：目前 200 全量、16 MiB 上限，不支持 Range/304；视频/大文件预览低优先级。
 8. **CI/发布**：本地实验分支后续提交未全部推送；现有 package artifact 基于 `8dfdd1a2`，不含之后的文档/undo 说明。
+9. **断联/重连没有 UI 提示**：Ante 内核的 SSE 客户端把重连写成普通 `Info`（`Connection interrupted, reconnecting in …`、`sse stream ended gracefully, reconnecting`、`sse response ended before an event ID`），Ante TUI 没有可见状态位；`~/Projects/antex` 全仓搜 `reconnecting` 零命中，`looks_like_retry`（`src/main.rs:1271`）只决定桥接给 opencode/Rune 的状态，治不了 Ante TUI。可选路线：① 给 Ante 提反馈；② 写 watcher 盯当前会话 `events.jsonl` 推终端/系统通知；③ 只在 antex 侧补 `reconnecting` 匹配（只让桥接客户端有提示）。尚未选路。
 
 ## 已知限制（不是待修 bug）
 
 - Browser：见上，暂不做。
+- **Ante TUI 断联/重连无可见提示**；桥接出去的 opencode/Rune 客户端是否提示取决于 antex 的事件映射，`looks_like_retry` 不改变 Ante 自己的 TUI。
 - TUI 仍摘除 `/diff`、`/terminal` 等入口；Rune 走真实 VCS/PTY。
 - `worktree` / `artifacts` / `media` / `jobs` / `automations` 仍 `capabilities=false`。
 - 非 experimental 的未知 GET 仍可能返回 200 空列表（TUI 兼容），不要用它探测能力。
