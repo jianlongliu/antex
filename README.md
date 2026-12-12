@@ -143,10 +143,9 @@ fixture. Core tests stay green and the other clients are unchanged.
 Ante is not an HTTP upstream: the SDK spawns `ante serve --stdio`, and the driver speaks
 `Op` / `Evt` over stdio. One child runs per live session runtime.
 
-Rune's launcher is `script/antex-rune`: no argument attaches to the local `42100` service, a
-port or URL targets another server, and it always passes `--no-local-server` so Rune never
-starts its own opencode sidecar. On Windows, `script/antex-rune.ps1` / `.cmd` does the
-remote-only version. The launcher holds no state.
+Rune connects through its own `Settings → Servers → Add server`. There is no launcher: Rune
+keeps its local opencode sidecar and antex as separate servers, so a launcher that forced
+`--no-local-server` would break using both at once.
 
 The tree is still `src/main.rs`-centric while the split lands; **new client-specific code goes
 in `adapters/*`**, and new shared behavior goes in `core` — never `if rune` / `if android` in
@@ -311,7 +310,7 @@ Download the package from [Releases](https://github.com/jianlongliu/antex/releas
 pkexec pacman -U antex-<version>-1-x86_64.pkg.tar.zst
 ```
 
-This installs `antex`, `antex-tui`, `opencode2` and `antex-rune` into `/usr/bin`.
+This installs `antex`, `antex-tui` and `opencode2` into `/usr/bin`.
 
 ### macOS (Apple Silicon)
 
@@ -357,7 +356,7 @@ curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/ins
 pkexec pacman -U antex-<版本>-1-x86_64.pkg.tar.zst
 ```
 
-包装到 `/usr/bin`，含 `antex`、`antex-tui`、`opencode2`、`antex-rune` 四个文件。
+包装到 `/usr/bin`，含 `antex`、`antex-tui`、`opencode2` 三个文件。
 
 ### macOS（Apple Silicon）
 

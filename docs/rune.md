@@ -1,26 +1,25 @@
 # Rune 桌面客户端
 
-OpenCode (Rune) 是 anomalyco 的 Rust 桌面客户端，直接说 opencode v2 的 HTTP/SSE API。antex 不 fork 它：兼容层在 `src/adapters/rune`，启动器是 `script/antex-rune`。
+OpenCode (Rune) 是 anomalyco 的 Rust 桌面客户端，直接说 opencode v2 的 HTTP/SSE API。antex 不 fork 它：兼容层在 `src/adapters/rune`，连接走 Rune 自带的 `Settings → Servers → Add server`。
 
 ## 连接
 
-- 本地：`script/antex-rune`（无参）→ 确认 `42100` 服务 → 以 `--server http://127.0.0.1:42100 --no-local-server` 启动 Rune。
-- 远程：`script/antex-rune http://<host>:42100`；或在 Rune 的 `Settings → Servers → Add server` 填地址和 token/密码（用户名 `opencode`，antex 取 Basic 的 password 段）。
-- Rune 自己无参会去发现或启动它的 opencode sidecar（`service.json` / `4096`），**不会**找 antex 的 `42100`；这就是启动器始终传 `--no-local-server` 的原因。
+- 远程：`Settings → Servers → Add server` 填 `http://<host>:42100`，密码填 token/密码；用户名 `opencode`，antex 取 Basic 的 password 段。
+- 本机调试：Rune 启动参数带 `--server http://127.0.0.1:42100 --no-local-server`。这只是临时开关，不随包安装。
+- Rune 自己无参会去发现或启动它的 opencode sidecar（`service.json` / `4096`），**不会**找 antex 的 `42100`；想同时在 Rune 里用本地 opencode 和 antex，就保留 sidecar，把 antex 作为另一个 server 加进去。
 - Rune 已经在运行时，`--server` 只对首次启动生效；切换服务器用 Rune 的服务器列表。
 
 ## Arch
 
-Arch 包会装 `/usr/bin/antex-rune`，但不带 Rune 本体；Rune 自己装 AppImage/DEB/RPM。找不到可执行文件时用 `ANTEX_RUNE_BIN=/path/to/OpenCode-Rune.AppImage` 指过去。启动器无参连本机 `42100`，带 URL 连远程。
+Arch 包只装 `antex`、`antex-tui`、`opencode2`，不带 Rune 本体；Rune 自己装 AppImage/DEB/RPM，再用 Add server 连 antex。
 
 ## Windows（远程）
 
 antex 服务仍跑在 macOS/Arch 主机上；Windows 只跑 Rune，所以不需要 Windows 版 antex。
 
-- 最省事：装 Rune 的 Windows setup，`Settings → Servers → Add server`，填 `http://<host>:42100` 和 token/密码。
-- 命令行入口：`script\antex-rune.cmd http://<host>:42100`（或 `pwsh -File script\antex-rune.ps1 ...`）。它只做三件事：补 `http://`、加 `--server` / `--no-local-server`、把 `ANTEX_TOKEN` 复制给 `OPENCODE_SERVER_PASSWORD`。
+- 装 Rune 的 Windows setup，`Settings → Servers → Add server`，填 `http://<host>:42100` 和 token/密码。
 - 远程主机侧要先把 antex 暴露出去：`ANTEX_BIND=0.0.0.0`（或 Tailscale/Cloudflare 地址）并设 `ANTEX_TOKEN`/配对；否则回环外连不上或没有鉴权。
-- Windows 脚本没有在 Windows 实机跑过（本机不是 Windows）；Rune 自带的 Add server 是主路径，脚本只是快捷方式。
+- 不需要额外的命令行启动器。
 
 ## 当前支持
 
