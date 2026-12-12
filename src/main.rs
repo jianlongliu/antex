@@ -2249,6 +2249,9 @@ struct Store {
     /// created by the client gets its archive id only at `SessionStart`; both
     /// spellings must resolve to the same worker.
     runtime_aliases: Arc<Mutex<HashMap<String, String>>>,
+    /// Sessions whose delete is in progress. A prompt or a fresh runtime must
+    /// not slip in between the archive lookup and the unlink.
+    deleting: Arc<Mutex<std::collections::HashSet<String>>>,
     /// Set when `session_delete` retires a runtime; its reconnect loop exits.
     closed: Arc<std::sync::atomic::AtomicBool>,
     /// Fires when the runtime's `spawn_ante` task has returned. Deleting a
@@ -2289,6 +2292,7 @@ impl Store {
             session: None,
             runtimes: Arc::new(Mutex::new(HashMap::new())),
             runtime_aliases: Arc::new(Mutex::new(HashMap::new())),
+            deleting: Arc::new(Mutex::new(std::collections::HashSet::new())),
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             exited: Arc::new(tokio::sync::watch::channel(false).0),
             events,
@@ -2307,6 +2311,29 @@ impl Store {
             .ok()
             .and_then(|aliases| aliases.get(session).cloned())
             .unwrap_or_else(|| session.to_string())
+    }
+
+    fn is_deleting(&self, session: &str) -> bool {
+        let canonical = self.canonical_session(session);
+        self.deleting
+            .lock()
+            .map(|deleting| deleting.contains(&canonical))
+            .unwrap_or(true)
+    }
+
+    fn begin_deleting(&self, session: &str) -> bool {
+        let canonical = self.canonical_session(session);
+        self.deleting
+            .lock()
+            .map(|mut deleting| deleting.insert(canonical))
+            .unwrap_or(false)
+    }
+
+    fn end_deleting(&self, session: &str) {
+        let canonical = self.canonical_session(session);
+        if let Ok(mut deleting) = self.deleting.lock() {
+            deleting.remove(&canonical);
+        }
     }
 
     fn remember_runtime_alias(&self, client: &str, archive: &str) {
@@ -2392,6 +2419,9 @@ impl Store {
 
     fn try_runtime_for(&self, session: &str) -> Result<Store, String> {
         let canonical = self.canonical_session(session);
+        if self.is_deleting(&canonical) {
+            return Err("session is being deleted".to_string());
+        }
         if let Some(runtime) = self.existing_runtime(&canonical) {
             return Ok(runtime);
         }
@@ -7962,6 +7992,18 @@ fn warm_efforts(dirs: &[String]) {
     });
 }
 
+/// Clears a delete tombstone even when the handler returns early.
+struct DeletingGuard {
+    store: Store,
+    session: String,
+}
+
+impl Drop for DeletingGuard {
+    fn drop(&mut self) {
+        self.store.end_deleting(&self.session);
+    }
+}
+
 /// `DELETE /api/session/{id}` — what `ctrl+d` (pressed twice) in the sessions
 /// picker calls. The archive is Ante's, so removing the directory is what makes
 /// the delete real for every front end rather than only hiding the row here.
@@ -7976,6 +8018,18 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
         )
             .into_response();
     }
+    let canonical = shared.canonical_session(&id);
+    if !shared.begin_deleting(&canonical) {
+        return (
+            axum::http::StatusCode::CONFLICT,
+            Json(json!({ "message": "this session is already being deleted" })),
+        )
+            .into_response();
+    }
+    let _deleting = DeletingGuard {
+        store: shared.clone(),
+        session: canonical.clone(),
+    };
     // A shell, rewind or fork holds an `OpSender` and waits for an answer that
     // can take minutes. Unlinking the archive under it lets Ante write its final
     // snapshot into a path that is already gone (or rebuild the directory).
@@ -8016,7 +8070,6 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
             .into_response();
     };
     let dir = ante_home().join("sessions").join(&archive);
-    let canonical = shared.canonical_session(&id);
     // Ante appends to the log while a turn runs; pulling the directory out from
     // under the live turn would leave it writing into a path that is gone.
     if store.ante.busy() && store.ante.live_id().as_deref() == Some(canonical.as_str()) {
@@ -9921,6 +9974,12 @@ async fn session_prompt_route(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    if store.is_deleting(&id) {
+        return refused(
+            StatusCode::CONFLICT,
+            "session is being deleted".to_string(),
+        );
+    }
     if let Err(message) = store.try_runtime_for(&id) {
         return refused(StatusCode::TOO_MANY_REQUESTS, message);
     }
@@ -14429,6 +14488,16 @@ mod tests {
             .insert("op_shell".to_string(), json!({ "sessionID": "ses_a" }));
         let response = session_delete(State(store), Path("ses_a".to_string())).await;
         assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn a_deleting_session_cannot_start_a_runtime() {
+        let store = Store::new();
+        assert!(store.begin_deleting("ses_a"));
+        assert!(store.is_deleting("ses_a"));
+        assert!(store.try_runtime_for("ses_a").is_err());
+        store.end_deleting("ses_a");
+        assert!(!store.is_deleting("ses_a"));
     }
 
     #[test]
