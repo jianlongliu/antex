@@ -472,8 +472,16 @@ html[lang="zh-CN"] .section-head h2 {
   text-align: right;
 }
 
+.client-gallery {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(13rem, 0.7fr);
+  gap: clamp(1.2rem, 3vw, 2rem);
+  align-items: start;
+  margin-top: clamp(2rem, 4vw, 3.5rem);
+}
+
 .client-shot {
-  margin: clamp(2rem, 4vw, 3.5rem) 0 0;
+  margin: 0;
 }
 
 .client-shot img {
@@ -487,6 +495,10 @@ html[lang="zh-CN"] .section-head h2 {
   color: var(--muted);
   font-family: var(--mono);
   font-size: 0.7rem;
+}
+
+.client-shot-mobile img {
+  border-radius: 1.35rem;
 }
 
 /* Capabilities */
@@ -678,6 +690,15 @@ html[lang="zh-CN"] .section-head h2 {
   .client {
     grid-template-columns: 1fr;
     gap: 0.55rem;
+  }
+
+  .client-gallery {
+    grid-template-columns: 1fr;
+  }
+
+  .client-shot-mobile img {
+    max-width: 22rem;
+    border-radius: 1.35rem;
   }
 
   .client a {
