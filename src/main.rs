@@ -10195,11 +10195,56 @@ async fn session_inbox_update(
     // client keeps drawing it as pending in the meantime — which is the truth
     // until Ante folds it into the turn.
     store.set_delivery(&id, &inbox_id, "steer");
-    let live = store.ante.live_id().as_deref() == Some(id.as_str());
     match store.ante.current_ops().await {
         Some(ops) => {
+            let _attach = store.ante.attach_gate.lock().await;
+            let live = store.ante.live_id().as_deref() == Some(id.as_str());
+            if !live && store.ante.busy() {
+                store.set_delivery(&id, &inbox_id, "queue");
+                store.publish_durable(
+                    "session.inbox.delivery.changed",
+                    json!({ "sessionID": id, "inboxID": inbox_id, "delivery": "queue" }),
+                    &id,
+                );
+                log_line(&format!(
+                    "ante: {} 仍在跑，{} 的排队消息留在队列里",
+                    store.ante.live_id().unwrap_or_default(),
+                    id
+                ));
+                return axum::http::StatusCode::NO_CONTENT;
+            }
+            if !live {
+                // `UserInput` has no session id of its own: without attaching
+                // first, it lands in whatever session the connection currently
+                // drives. Attach the target, then send the prompt.
+                let input = ante_sdk::protocol::op_msg(Op::UserInput(text.clone()));
+                let input_id = input.id.to_string();
+                store.ante.note_turning(&input_id, &inbox_id);
+                attach_session(
+                    &store,
+                    &ops,
+                    &id,
+                    current_permission_mode(&store, &id),
+                    &input.id,
+                    &inbox_id,
+                    ReplayKind::Turn,
+                )
+                .await;
+                if let Err(err) = ops.send(input).await {
+                    store.ante.clear_replay_guard(&input_id);
+                    store.ante.forget_turning(&input_id);
+                    store.requeue_failed_prompt(&id, &inbox_id, &format!("排队消息发送失败：{err}"));
+                    return axum::http::StatusCode::NO_CONTENT;
+                }
+                store.publish_durable(
+                    "session.inbox.delivery.changed",
+                    json!({ "sessionID": id, "inboxID": inbox_id, "delivery": "steer" }),
+                    &id,
+                );
+                return axum::http::StatusCode::NO_CONTENT;
+            }
             // Steering only means something in the live session's running turn.
-            let op = if live && store.ante.busy() {
+            let op = if store.ante.busy() {
                 log_line("ante: 插嘴（Steer）——把排队的那条并进正在跑的这一轮");
                 Op::Steer(text)
             } else {
@@ -11407,6 +11452,7 @@ async fn main() {
     // Restore client id ↔ archive pairs written by earlier runs before the
     // first client asks for anything.
     hydrate_aliases(&store);
+    features::pty::bind_store(store.clone());
     let exit_store = store.clone();
     // Ante is connected lazily at startup; its events feed every opencode
     // session this shim serves.

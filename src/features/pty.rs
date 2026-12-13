@@ -126,6 +126,39 @@ pub fn routes(router: Router<Store>) -> Router<Store> {
 
 /// One terminal's process-wide state. `master`/`writer` are the handles used
 /// by routes; the reader thread owns the `Child` and waits for it.
+static STORE: OnceLock<crate::Store> = OnceLock::new();
+
+/// The shim installs its Store once so PTY lifecycle events can reach the same
+/// SSE feed the clients already watch. Tests that exercise PTY routes directly
+/// leave it unset and simply publish no events.
+pub fn bind_store(store: crate::Store) {
+    let _ = STORE.set(store);
+}
+
+fn event_store() -> Option<&'static crate::Store> {
+    STORE.get()
+}
+
+fn publish_terminal(name: &str, session_id: &str, terminal: Value) {
+    if let Some(store) = event_store() {
+        store.publish_durable(
+            name,
+            json!({ "sessionID": session_id, "terminal": terminal }),
+            session_id,
+        );
+    }
+}
+
+fn publish_removed(session_id: &str, terminal_id: &str) {
+    if let Some(store) = event_store() {
+        store.publish_durable(
+            "persistent-pty.removed",
+            json!({ "sessionID": session_id, "terminalID": terminal_id }),
+            session_id,
+        );
+    }
+}
+
 struct Pty {
     id: String,
     session_id: String,
@@ -137,6 +170,8 @@ struct Pty {
     writer: Mutex<Box<dyn Write + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     state: Mutex<PtyState>,
+    /// Attachment id that may write/resize. `None` means nobody owns it yet.
+    controller: Mutex<Option<String>>,
     tx: broadcast::Sender<PtyEvent>,
 }
 
@@ -171,6 +206,9 @@ enum PtyEvent {
     },
     Exited {
         exit_code: Option<u32>,
+    },
+    ControllerChanged {
+        attachment_id: Option<String>,
     },
 }
 
@@ -300,10 +338,12 @@ async fn list(Path(session_id): Path<String>) -> Response {
 }
 
 async fn create(Path(session_id): Path<String>, Json(input): Json<CreateInput>) -> Response {
+    let event_session = session_id.clone();
     match spawn_terminal(session_id, input) {
         Ok(pty) => {
             let info = pty.info_json(&lock(&pty.state));
             lock(registry()).insert(pty.id.clone(), Arc::clone(&pty));
+            publish_terminal("persistent-pty.added", &event_session, info.clone());
             Json(json!({ "data": info })).into_response()
         }
         Err(message) => error(StatusCode::BAD_REQUEST, message),
@@ -402,6 +442,8 @@ pub fn remove_session(session_id: &str) {
         let mut state = lock(&pty.state);
         state.running = false;
         let _ = pty.tx.send(PtyEvent::Exited { exit_code: None });
+        drop(state);
+        publish_removed(&pty.session_id, &pty.id);
     }
 }
 
@@ -412,6 +454,8 @@ async fn shutdown_all() -> Response {
         let mut state = lock(&pty.state);
         state.running = false;
         let _ = pty.tx.send(PtyEvent::Exited { exit_code: None });
+        drop(state);
+        publish_removed(&pty.session_id, &pty.id);
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -426,8 +470,15 @@ async fn update(Path(pty_id): Path<String>, Json(input): Json<UpdateInput>) -> R
     let Some(pty) = find(&pty_id) else {
         return not_found(&pty_id);
     };
-    let _ = input.attachment_id;
     if let Some(size) = input.size {
+        // Only the current controller may resize. Rune sends attachment_id on
+        // update; a request without one is allowed only while nobody owns it.
+        let owner = lock(&pty.controller).clone();
+        if let Some(owner) = owner
+            && input.attachment_id.as_deref() != Some(owner.as_str())
+        {
+            return error(StatusCode::CONFLICT, "terminal is controlled by another attachment");
+        }
         if let Err(message) = set_size(&pty, size.cols, size.rows) {
             return error(StatusCode::BAD_REQUEST, message);
         }
@@ -445,7 +496,9 @@ async fn update(Path(pty_id): Path<String>, Json(input): Json<UpdateInput>) -> R
         }
         None => {}
     }
-    Json(json!({ "data": pty.info_json(&lock(&pty.state)) })).into_response()
+    let info = pty.info_json(&lock(&pty.state));
+    publish_terminal("persistent-pty.updated", &pty.session_id, info.clone());
+    Json(json!({ "data": info })).into_response()
 }
 
 async fn snapshot(Path(pty_id): Path<String>) -> Response {
@@ -482,6 +535,7 @@ async fn remove(Path(pty_id): Path<String>) -> Response {
         state.running = false;
         let _ = pty.tx.send(PtyEvent::Exited { exit_code: None });
     }
+    publish_removed(&pty.session_id, &pty.id);
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -529,6 +583,7 @@ struct AttachOptions {
     role: &'static str,
     input_protocol: bool,
     cursor: u64,
+    takeover: bool,
 }
 
 async fn connect(
@@ -565,6 +620,7 @@ async fn connect(
         },
         input_protocol: params.get("input_protocol").map(String::as_str) == Some("1"),
         cursor,
+        takeover: params.get("takeover").map(String::as_str) == Some("true"),
     };
     ws.on_upgrade(move |socket| attached(socket, pty, options))
 }
@@ -576,7 +632,30 @@ async fn attached(
 ) {
     use futures::{SinkExt, StreamExt};
 
-    let observer = options.role == "observer";    let framed = options.input_protocol;
+    let framed = options.input_protocol;
+    let role = if options.role == "observer" {
+        "observer"
+    } else {
+        let mut owner = lock(&pty.controller);
+        if options.takeover || owner.is_none() {
+            *owner = Some(options.attachment_id.clone());
+            "controller"
+        } else if owner.as_deref() == Some(options.attachment_id.as_str()) {
+            "controller"
+        } else {
+            "observer"
+        }
+    };
+    if role == "controller" {
+        let _ = pty.tx.send(PtyEvent::ControllerChanged {
+            attachment_id: Some(options.attachment_id.clone()),
+        });
+    }
+    let mut is_controller = role == "controller";
+    let _attachment = AttachmentGuard {
+        pty: Arc::clone(&pty),
+        attachment_id: options.attachment_id.clone(),
+    };
     let (mut sender, mut receiver) = socket.split();
 
     // Subscribe and take the replay slice under the same lock the reader uses
@@ -606,7 +685,7 @@ async fn attached(
         "attachmentID": options.attachment_id,
         "inputProtocol": u8::from(framed),
         "info": info,
-        "role": options.role,
+        "role": role,
         "generation": generation,
         "replay": {
             "requestedOffset": requested,
@@ -656,6 +735,13 @@ async fn attached(
                         return;
                     }
                 }
+                Ok(PtyEvent::ControllerChanged { attachment_id }) => {
+                    is_controller = attachment_id.as_deref() == Some(options.attachment_id.as_str());
+                    let frame = json!({ "type": "controller_changed", "attachmentID": attachment_id });
+                    if send_text(&mut sender, &frame).await.is_err() {
+                        return;
+                    }
+                }
                 Ok(PtyEvent::Exited { exit_code }) => {
                     let frame = json!({ "type": "exited", "exitCode": exit_code });
                     let _ = send_text(&mut sender, &frame).await;
@@ -679,8 +765,8 @@ async fn attached(
                 }
             },
             message = receiver.next() => match message {
-                Some(Ok(Message::Binary(data))) => ingest_binary(&pty, observer, framed, &data),
-                Some(Ok(Message::Text(text))) => ingest_text(&pty, observer, framed, &text),
+                Some(Ok(Message::Binary(data))) => ingest_binary(&pty, !is_controller, framed, &data),
+                Some(Ok(Message::Text(text))) => ingest_text(&pty, !is_controller, framed, &text),
                 Some(Ok(Message::Ping(data))) => {
                     if sender.send(Message::Pong(data)).await.is_err() {
                         return;
@@ -690,6 +776,25 @@ async fn attached(
                 Some(Ok(_)) => {}
                 Some(Err(_)) => return,
             },
+        }
+    }
+}
+
+/// Releases the controller slot when the socket closes, so the next attach can
+/// take over instead of finding a dead owner forever.
+struct AttachmentGuard {
+    pty: Arc<Pty>,
+    attachment_id: String,
+}
+
+impl Drop for AttachmentGuard {
+    fn drop(&mut self) {
+        let mut owner = lock(&self.pty.controller);
+        if owner.as_deref() == Some(self.attachment_id.as_str()) {
+            *owner = None;
+            let _ = self.pty.tx.send(PtyEvent::ControllerChanged {
+                attachment_id: None,
+            });
         }
     }
 }
@@ -892,6 +997,7 @@ fn spawn_terminal(session_id: String, input: CreateInput) -> Result<Arc<Pty>, St
         master: Mutex::new(pair.master),
         writer: Mutex::new(writer),
         killer: Mutex::new(killer),
+        controller: Mutex::new(None),
         state: Mutex::new(PtyState {
             parser: vt100::Parser::new(nz(rows), nz(cols), 0),
             size: (cols, rows),
@@ -1012,7 +1118,18 @@ fn pump(pty: Arc<Pty>, mut reader: Box<dyn Read + Send>, mut child: Box<dyn Chil
     let mut state = lock(&pty.state);
     state.running = false;
     state.exit_code = exit_code;
+    let info = pty.info_json(&state);
     let _ = pty.tx.send(PtyEvent::Exited { exit_code });
+    drop(state);
+    publish_terminal("persistent-pty.updated", &pty.session_id, info);
+    let id = pty.id.clone();
+    let session = pty.session_id.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        if lock(registry()).remove(&id).is_some() {
+            publish_removed(&session, &id);
+        }
+    });
 }
 
 fn not_found(pty_id: &str) -> Response {

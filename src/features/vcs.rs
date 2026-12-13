@@ -9,9 +9,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::Duration;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use axum::{
     Json, Router,
@@ -29,7 +30,12 @@ use crate::Store;
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_BRANCH_LIMIT: usize = 50;
 const MAX_BRANCH_LIMIT: usize = 100;
-const DEFAULT_CONTEXT: usize = 3;
+const DEFAULT_CONTEXT: usize = 100_000;
+const MAX_CONTEXT: usize = 100_000;
+/// Rune renders the patch in the panel; a hostile or huge change set must not
+/// turn one Review request into hundreds of megabytes of JSON.
+const MAX_TOTAL_PATCH_BYTES: usize = 10_000_000;
+const MAX_FILE_PATCH_BYTES: usize = 2_000_000;
 /// Untracked-folder expansion stops at this many entries, like upstream.
 const MAX_FOLDER_ENTRIES: usize = 500;
 /// Safety valve for directories with a huge number of children.
@@ -221,9 +227,10 @@ impl Git {
             ]);
         }
         command
-            .args(args)
-            .output()
-            .map_err(|err| Failure::Io(format!("cannot run git: {err}")))
+            .env("GIT_PAGER", "cat")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(args);
+        output_with_timeout(command)
     }
 
     /// Runs git and returns stdout. `accepted` lists non-zero exits that are
@@ -674,6 +681,7 @@ impl Git {
         let mut list = list;
         list.sort_by(|left, right| left.file.cmp(&right.file));
         let mut rows = Vec::with_capacity(list.len() + usize::from(more.is_some()));
+        let mut patch_bytes = 0usize;
         for item in list {
             let stat = stats.get(&item.file).copied().or_else(|| {
                 (item.code == "??" || reference.is_none())
@@ -681,7 +689,7 @@ impl Git {
                     .flatten()
             });
             let (additions, deletions) = stat.unwrap_or((0, 0));
-            let patch = if item.file.ends_with('/') {
+            let mut patch = if item.file.ends_with('/') {
                 String::new()
             } else if item.code == "??" || reference.is_none() {
                 self.untracked_patch(&item.file, context).unwrap_or_default()
@@ -694,6 +702,11 @@ impl Git {
                 )
                 .unwrap_or_default()
             };
+            patch = clip_patch(patch, MAX_FILE_PATCH_BYTES);
+            if patch_bytes + patch.len() > MAX_TOTAL_PATCH_BYTES {
+                patch = "… (total patch budget exhausted)\n".to_string();
+            }
+            patch_bytes += patch.len();
             rows.push(json!({
                 "file": item.file,
                 "patch": patch,
@@ -866,6 +879,75 @@ fn kind(code: &str) -> &'static str {
     }
 }
 
+fn clip_patch(mut patch: String, max: usize) -> String {
+    if patch.len() <= max {
+        return patch;
+    }
+    let mut end = max;
+    while end > 0 && !patch.is_char_boundary(end) {
+        end -= 1;
+    }
+    patch.truncate(end);
+    patch.push_str("\n… (patch truncated)\n");
+    patch
+}
+
+/// `Command::output()` has no timeout. Read both pipes on helper threads, poll
+/// the child, and kill it at the deadline so a stuck git cannot outlive the 504.
+fn output_with_timeout(mut command: Command) -> Result<Output, Failure> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|err| Failure::Io(format!("cannot run git: {err}")))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| Failure::Io("cannot capture git stdout".to_string()))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| Failure::Io("cannot capture git stderr".to_string()))?;
+    let out_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = out_reader.join().unwrap_or_default();
+                let stderr = err_reader.join().unwrap_or_default();
+                return Ok(Output { status, stdout, stderr });
+            }
+            Ok(None) if started.elapsed() < GIT_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                return Err(Failure::Git(format!(
+                    "git exceeded the {}s deadline",
+                    GIT_TIMEOUT.as_secs()
+                )));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                return Err(Failure::Io(format!("cannot wait for git: {err}")));
+            }
+        }
+    }
+}
+
 fn status_entries(text: &str) -> Vec<Item> {
     text.split('\0')
         .filter(|entry| entry.len() > 3)
@@ -1012,7 +1094,7 @@ async fn diff(Query(params): Query<HashMap<String, String>>) -> Response {
     let context = match params.get("context") {
         None => DEFAULT_CONTEXT,
         Some(value) => match value.parse::<usize>() {
-            Ok(context) => context,
+            Ok(context) => context.min(MAX_CONTEXT),
             Err(_) => {
                 return error(StatusCode::BAD_REQUEST, "context must be a number");
             }
