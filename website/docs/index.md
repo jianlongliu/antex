@@ -1,6 +1,6 @@
 # antex 技术文档
 
-antex 是 Ante 与 OpenTUI 之间的协议垫片。这里收五份细节分册：实现过程、协议坑、客户端补丁、移动端和 Rune 桌面端；它们是 [README](https://github.com/jianlongliu/antex/blob/master/README.md) 的细节分册，不是入门材料。站点首页见 [antex 站点](../index.html)。
+antex 是 Ante 与 OpenTUI / Android / Rune 之间的协议垫片。这里收五份细节分册：实现过程、协议坑、客户端补丁、移动端和 Rune 桌面端；它们是 [README](https://github.com/jianlongliu/antex/blob/master/README.md) 的细节分册，不是入门材料。站点首页见 [antex 站点](../index.html)。
 
 <div class="docs-route">
   <a class="docs-stop" href="implementation.html">
