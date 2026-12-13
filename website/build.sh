@@ -13,7 +13,7 @@ rm -rf build
 mkdir -p build/assets
 
 cp index.html en.html showcase.html showcase-en.html build/
-cp style.css showcase.css site.js build/
+cp style.css landing.css showcase.css site.js build/
 cp assets/icon.svg assets/home.png assets/mobile.png assets/overpass.woff2 assets/overpass-mono.ttf build/assets/
 
 if [ -f docs/book.toml ]; then

@@ -3,33 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>antex — four lines, one interchange</title>
-  <meta name="description" content="antex lets opencode's TUI drive Ante: one Rust shim implements opencode's v2 server protocol, the interface comes from OpenTUI, and every byte of data comes from Ante. The official OpenCode Android app can pair with the same live session, and OpenCode Rune can attach as another server.">
-  <meta name="theme-color" content="#f4f3ee">
-  <meta property="og:title" content="antex — four lines, one interchange">
-  <meta property="og:description" content="opencode's interface, wired to Ante's backend. Ante stays unvendored; the official OpenCode Android app pairs with the same session over QR, and OpenCode Rune attaches as another server.">
+  <title>antex — one shim, every client</title>
+  <meta name="description" content="antex is the opencode v2 protocol shim between Ante and OpenTUI, Android, and Rune. One Rust binary, one shared state, clients at the edge.">
+  <meta name="theme-color" content="#f4f4f0">
+  <meta property="og:title" content="antex — one shim, every client">
+  <meta property="og:description" content="Ante runs the agent, antex translates the opencode v2 protocol; OpenTUI, Android, and Rune share one live session.">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="alternate" hreflang="zh-CN" href="index.html">
-  <link rel="stylesheet" href="style.css?v=2026.12.13">
+  <link rel="stylesheet" href="landing.css?v=2026.12.13">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
 
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="en.html" aria-label="antex home">
-        <b>ANTEX</b><span>ANTE + OPENTUI + APP + RUNE</span>
-      </a>
+      <a class="brand" href="en.html" aria-label="antex home">ANTEX</a>
       <nav class="site-nav" aria-label="Site">
-        <a href="#overview">Overview</a>
-        <a href="#features">Features</a>
-        <a href="#mobile">Mobile</a>
-        <a href="#rune">Rune</a>
-        <a href="showcase-en.html">Interface</a>
+        <a href="#clients">Clients</a>
+        <a href="#how">How it works</a>
         <a href="#install">Install</a>
         <a href="docs/">Docs</a>
-        <a href="https://github.com/jianlongliu/antex">Source</a>
+        <a href="https://github.com/jianlongliu/antex">GitHub</a>
         <a class="lang" href="index.html" lang="zh-CN" hreflang="zh-CN">中文</a>
       </nav>
     </div>
@@ -37,361 +32,135 @@
 
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
-      <div class="hero-copy">
-        <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>Four lines.<br>One interchange.</h1>
-        <p class="lede"><b>opencode's interface, wired to Ante's backend.</b> antex is the interchange between them: one Rust shim speaks opencode's v2 server protocol while every message, tool call, and token comes from Ante. Ante stays unvendored and upgrades on its own. The official OpenCode Android app can pair with the same persistent session by QR; OpenCode Rune attaches through its own server list.</p>
-        <div class="routes" aria-label="Four lines">
-          <span class="route a"><i aria-hidden="true"></i>A line · Ante backend</span>
-          <span class="route b"><i aria-hidden="true"></i>B line · OpenTUI interface</span>
-          <span class="route c"><i aria-hidden="true"></i>C line · OpenCode App</span>
-          <span class="route d"><i aria-hidden="true"></i>D line · OpenCode Rune</span>
-        </div>
-        <div class="hero-actions">
-          <button class="btn primary" type="button" data-copy-first>Copy install command</button>
-          <a class="btn ghost" href="docs/">Read the docs</a>
-        </div>
-        <p class="note">Arch Linux x86_64 · macOS Apple Silicon · Ante required · MIT</p>
+      <h1 id="hero-title">One shim.<br>Every client.<br>Straight to Ante.</h1>
+      <p class="hero-lede">antex connects OpenTUI, Android, and Rune to one Ante backend. The opencode v2 protocol is translated here; sessions, approvals, and events exist once.</p>
+      <div class="hero-actions">
+        <a class="button" href="#install">Install antex</a>
+        <a class="text-link" href="docs/">Read the technical docs</a>
       </div>
+      <div class="command command-wide">
+        <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
+        <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
+      </div>
+      <p class="hero-note">Arch Linux · macOS Apple Silicon · Ante required · MIT</p>
+    </section>
 
-      <div class="map-panel">
-        <div class="map-head"><span><b>Line map</b> · architecture</span><span>Figure 01 / 2026.12</span></div>
-        <div class="map-canvas">
-          <svg viewBox="0 0 760 470" role="group" aria-labelledby="map-title map-desc" preserveAspectRatio="xMidYMid meet">
-            <title id="map-title">Ante, OpenTUI, the OpenCode app, and OpenCode Rune meet at the antex interchange</title>
-            <desc id="map-desc">The blue A line is the Ante backend, the red B line is the OpenTUI interface, the green C line is the official OpenCode Android app, and the purple D line is the OpenCode Rune desktop client; all four meet at the antex interchange. antex is the protocol shim in the middle.</desc>
-            <defs>
-              <pattern id="transit-grid" width="38" height="38" patternUnits="userSpaceOnUse">
-                <path class="map-grid" d="M38 0H0V38"/>
-              </pattern>
-            </defs>
-            <rect width="760" height="470" fill="url(#transit-grid)"/>
-            <path class="rail-a" d="M-20 250 C 120 250, 150 250, 250 250 S 390 250, 430 250 S 560 250, 780 250"/>
-            <path class="rail-b" d="M470 -20 C 470 90, 470 120, 470 200 S 470 330, 470 490"/>
-            <path class="rail-c" d="M470 250 L620 400"/>
-            <path class="rail-d" d="M300 60 L470 250"/>
+    <figure class="product-shot wrap">
+      <img src="assets/home.png" alt="antex running a real session in OpenTUI">
+      <figcaption>OpenTUI · a real run, not a mock</figcaption>
+    </figure>
 
-            <a class="map-station" href="#overview" aria-label="Ante backend">
-              <circle class="station-dot" cx="150" cy="250" r="10"/>
-              <circle class="station-core" cx="150" cy="250" r="3"/>
-            </a>
-            <a class="map-station" href="#install" aria-label="ANTEX interchange">
-              <circle class="station-dot" cx="470" cy="250" r="19"/>
-              <circle class="station-core" cx="470" cy="250" r="7"/>
-            </a>
-            <a class="map-station" href="#features" aria-label="Ante tool execution">
-              <circle class="station-dot" cx="680" cy="250" r="10"/>
-              <circle class="station-core" cx="680" cy="250" r="3"/>
-            </a>
-            <a class="map-station" href="showcase-en.html" aria-label="OpenTUI session view">
-              <circle class="station-dot" cx="470" cy="88" r="10"/>
-              <circle class="station-core" cx="470" cy="88" r="3"/>
-            </a>
-            <a class="map-station" href="#features" aria-label="OpenTUI tools and approvals">
-              <circle class="station-dot" cx="470" cy="400" r="10"/>
-              <circle class="station-core" cx="470" cy="400" r="3"/>
-            </a>
-            <a class="map-station" href="#mobile" aria-label="OpenCode app on the phone">
-              <circle class="station-dot" cx="620" cy="400" r="10"/>
-              <circle class="station-core" cx="620" cy="400" r="3"/>
-            </a>
-            <a class="map-station" href="#rune" aria-label="OpenCode Rune desktop client">
-              <circle class="station-dot" cx="300" cy="60" r="10"/>
-              <circle class="station-core" cx="300" cy="60" r="3"/>
-            </a>
-
-            <text class="map-label" x="150" y="222" text-anchor="middle">Ante</text>
-            <text class="map-sub" x="150" y="281" text-anchor="middle">agent runtime</text>
-            <text class="map-label" x="500" y="239">ANTEX interchange</text>
-            <text class="map-sub" x="430" y="279" text-anchor="end">v2 shim · Rust</text>
-            <text class="map-label" x="680" y="222" text-anchor="middle">Ante</text>
-            <text class="map-sub" x="680" y="281" text-anchor="middle">tool execution</text>
-            <text class="map-label" x="490" y="64">OpenTUI</text>
-            <text class="map-sub" x="490" y="112">session view / composer</text>
-            <text class="map-sub" x="66" y="236">A line · backend</text>
-            <text class="map-sub" x="486" y="340">B line · interface</text>
-            <text class="map-sub" x="620" y="320" text-anchor="middle">C line · phone</text>
-            <text class="map-label" x="680" y="371" text-anchor="middle">OpenCode App</text>
-            <text class="map-sub" x="680" y="432" text-anchor="middle">phone · second screen</text>
-            <text class="map-label" x="300" y="35" text-anchor="middle">Rune</text>
-            <text class="map-sub" x="300" y="105" text-anchor="middle">desktop · OpenCode</text>
-            <text class="map-sub" x="300" y="128" text-anchor="middle">D line · desktop</text>
-            <text class="map-label" x="490" y="390">OpenTUI</text>
-            <text class="map-sub" x="490" y="415">tools / approvals</text>
-          </svg>
-        </div>
-        <div class="mobile-route" aria-label="Ante, OpenTUI and the OpenCode app">
-          <div class="mr-stop"><span class="mr-dot a" aria-hidden="true"></span><span><b>Ante</b><em>backend · agent runtime</em></span></div>
-          <div class="mr-stop"><span class="mr-dot x" aria-hidden="true"></span><span><b>antex</b><em>interchange · v2 protocol shim</em></span></div>
-          <div class="mr-stop"><span class="mr-dot b" aria-hidden="true"></span><span><b>OpenTUI</b><em>interface · session view and composer</em></span></div>
-          <div class="mr-stop"><span class="mr-dot c" aria-hidden="true"></span><span><b>OpenCode App</b><em>phone · same session</em></span></div>
-          <div class="mr-stop"><span class="mr-dot d" aria-hidden="true"></span><span><b>OpenCode Rune</b><em>desktop · Add server</em></span></div>
-        </div>
-        <div class="map-legend"><span><i class="a" aria-hidden="true"></i>A line · Ante</span><span><i class="b" aria-hidden="true"></i>B line · OpenTUI</span><span><i class="c" aria-hidden="true"></i>C line · App</span><span><i class="d" aria-hidden="true"></i>D line · Rune</span><span>Interchange = protocol shim</span><a class="map-showcase" href="showcase-en.html">Real interface →</a></div>
+    <section class="section wrap" id="how" aria-labelledby="how-title">
+      <div class="section-head">
+        <h2 id="how-title">Ante does the work. antex translates.</h2>
+        <p>Ante owns the agent runtime: models, tools, sessions, and archives. antex is the layer in between, translating opencode v2 HTTP/SSE into Ante's Op/Evt and sending real events back to clients.</p>
+      </div>
+      <div class="flow" aria-label="Request and event path">
+        <div><b>Clients</b><span>OpenTUI · Android · Rune</span></div>
+        <i aria-hidden="true">→</i>
+        <div><b>HTTP / SSE</b><span>opencode v2</span></div>
+        <i aria-hidden="true">→</i>
+        <div class="flow-core"><b>antex</b><span>protocol shim · Rust</span></div>
+        <i aria-hidden="true">→</i>
+        <div><b>stdio</b><span>Op / Evt</span></div>
+        <i aria-hidden="true">→</i>
+        <div><b>Ante</b><span>agent runtime</span></div>
+      </div>
+      <div class="facts">
+        <div><b>Ante stays unvendored</b><span>Upgrade it independently; the protocol is the only coupling.</span></div>
+        <div><b>One shared state</b><span>Sessions, inbox, approvals, and events live only in core.</span></div>
+        <div><b>Local first</b><span>No antex account; prompts go straight to your machine.</span></div>
       </div>
     </section>
 
-    <section class="install-strip" aria-labelledby="strip-title">
-      <div class="wrap install-strip-inner">
-        <div class="install-label" id="strip-title"><b>Next departure · latest stable, automatic</b></div>
-        <div class="command-block">
+    <section class="section wrap" id="clients" aria-labelledby="clients-title">
+      <div class="section-head">
+        <h2 id="clients-title">Three clients. Not three states.</h2>
+        <p>OpenTUI, Android, and Rune are edge adapters. They can run different versions, but they see the same session, the same events, and the same pending queue.</p>
+      </div>
+
+      <div class="client-list">
+        <article class="client">
+          <div class="client-name"><h3>OpenTUI</h3><span>Terminal</span></div>
+          <p>The TUI built from this repo: theme, composer, tool cells, and keybindings. It ships with antex; no extra client install.</p>
+          <a href="showcase.html">See the real interface</a>
+        </article>
+        <article class="client">
+          <div class="client-name"><h3>Android</h3><span>Official app</span></div>
+          <p>The official OpenCode Android app pairs with the same persistent server. Prompts, approvals, AskUser, attachments, and notifications continue on the phone.</p>
+          <a href="docs/mobile.html">Mobile setup</a>
+        </article>
+        <article class="client">
+          <div class="client-name"><h3>Rune</h3><span>Desktop</span></div>
+          <p>OpenCode's desktop client. Add antex as a second server in <code>Settings → Servers → Add server</code>. Review, Terminal, Open file, and image paste use real routes.</p>
+          <a href="docs/rune.html">Rune setup</a>
+        </article>
+      </div>
+    </section>
+
+    <section class="section wrap" id="capabilities" aria-labelledby="capabilities-title">
+      <div class="section-head">
+        <h2 id="capabilities-title">Everything you see is real Ante data.</h2>
+        <p>No simulated replies and no placeholder events. These paths have run in real sessions.</p>
+      </div>
+      <ul class="capability-list">
+        <li><b>Streaming</b><span>Text, reasoning, tool calls, and approvals arrive as Ante events.</span></li>
+        <li><b>Sessions</b><span>List, resume, and delete; opening history rebuilds the transcript from events.jsonl.</span></li>
+        <li><b>Approvals and AskUser</b><span>Permissions and forms are answered in the client; the result returns to the same session.</span></li>
+        <li><b>Review and Terminal</b><span>Rune's VCS, PTY, and Open file use the real backend capabilities.</span></li>
+        <li><b>Images</b><span>Vision models accept image attachments; antex compresses oversized images.</span></li>
+        <li><b>Reconnect</b><span>SSE catches up incrementally; queued prompts and pending state survive the gap.</span></li>
+      </ul>
+    </section>
+
+    <section class="section wrap install" id="install" aria-labelledby="install-title">
+      <div class="section-head">
+        <h2 id="install-title">Install Ante first. Then antex.</h2>
+        <p>antex ships the shim and the OpenTUI client; it does not install the backend. The script detects the platform, reads the latest stable release, and verifies SHA256SUMS.</p>
+      </div>
+      <div class="install-grid">
+        <div>
           <div class="command">
             <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
             <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
           </div>
+          <p class="note">Arch Linux x86_64 / macOS Apple Silicon. Source build: see the <a href="https://github.com/jianlongliu/antex#building-from-source">README</a>.</p>
         </div>
-        <a class="btn" href="#install">Full steps</a>
-      </div>
-    </section>
-
-    <section class="section" id="overview" aria-labelledby="overview-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="overview-title">Why an interchange, not a fork.</h2>
-          <p>Ante owns the backend; OpenTUI, the OpenCode app, and Rune own the interface. antex swallows neither. Each client upgrades independently; the protocol is the only coupling.</p>
-        </div>
-        <div class="route-line">
-          <article class="stop">
-            <span class="tag">A line · backend</span>
-            <h3>Ante</h3>
-            <p>Model routing, tool execution, and session state live in the Ante you installed. antex does not bundle or modify it.</p>
-          </article>
-          <article class="stop">
-            <span class="tag">Interchange · shim</span>
-            <h3>antex</h3>
-            <p>One Rust binary implements opencode's v2 server protocol; events, approvals, questions, and session lists pass through it.</p>
-          </article>
-          <article class="stop">
-            <span class="tag">B line · interface</span>
-            <h3>OpenTUI</h3>
-            <p>opencode's own TUI owns the session view, composer, tool blocks, and keybindings you see.</p>
-          </article>
-          <article class="stop">
-            <span class="tag">D line · desktop</span>
-            <h3>OpenCode Rune</h3>
-            <p>Rune's own desktop UI; Review, Terminal, and Open file read antex's real VCS, PTY, and fs routes.</p>
-          </article>
+        <div class="install-links">
+          <a href="https://github.com/jianlongliu/antex/releases">Releases</a>
+          <a href="https://github.com/AntigmaLabs/ante">Install Ante</a>
+          <a href="docs/">Technical docs</a>
         </div>
       </div>
+      <p class="note">Rune is a separate client: Arch packages do not bundle it. Download it from <a href="https://github.com/anomalyco/opencode-rune/releases">opencode-rune Releases</a>; on the phone, use the official OpenCode Android app.</p>
     </section>
 
-    <section class="section" id="features" aria-labelledby="features-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="features-title">Everything you see is real Ante data.</h2>
-          <p>No simulated replies and no placeholder events. These paths have run on a real machine; unfinished and abandoned entries are not dressed up here.</p>
-        </div>
-        <div>
-          <div class="board" role="table" aria-label="Features and verification status">
-            <div class="sr-only" role="row">
-              <div role="columnheader">Feature</div>
-              <div role="columnheader">Description</div>
-              <div role="columnheader">Status</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Streaming text</div>
-              <div class="desc" role="cell">Assistant replies arrive token by token; reasoning is shown separately as <code>+ Thought</code>.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Tool calls</div>
-              <div class="desc" role="cell">Bash, Read, Write, Glob, Grep, WebFetch, WebSearch, Agent, and AskUser render in the client's own cells.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Approvals</div>
-              <div class="desc" role="cell">When Ante pauses, the TUI or phone shows <code>Permission required</code>; approving it lets Ante continue.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Question forms</div>
-              <div class="desc" role="cell">AskUser options land in the client form; the answer returns to Ante as the next user message.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Phone client</div>
-              <div class="desc" role="cell">The official OpenCode Android app pairs by QR and shares the same live session: prompts, approvals, AskUser, attachments, and session folders all work.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Rune desktop</div>
-              <div class="desc" role="cell">Rune attaches with Add server; Review, Terminal, Open file, and image paste use the real routes.</div>
-              <div class="state" role="cell">Verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Phone notifications</div>
-              <div class="desc" role="cell">Finished turns, approvals, and AskUser questions notify the official app; approval notifications can Allow / Deny, plus Always when a save scope exists.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Session list and resume</div>
-              <div class="desc" role="cell">Reads <code>~/.ante/sessions</code>; opening history replays it from <code>events.jsonl</code>.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Session ids</div>
-              <div class="desc" role="cell">The list, <code>GET /api/session/{id}</code> and push share the client id; the mapping lives in <code>~/.ante/sessions/client_ids.json</code> and can be repaired by hand.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Auto-compaction</div>
-              <div class="desc" role="cell">Ante compacts at <code>compact_at</code> (90% of context by default); the phone and TUI receive the same Compaction events. Manual <code>/compact</code> uses the same path.</div>
-              <div class="state" role="cell">Ante-driven</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Concurrent sessions</div>
-              <div class="desc" role="cell">Each session has its own Ante runtime; up to 8 by default, idle ones reclaimed after 30 minutes, and a 429 when every runtime is busy.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Queue and steer</div>
-              <div class="desc" role="cell">Queue while a turn runs; <code>ctrl+s</code> steers the queued message into the current turn.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Quota panel</div>
-              <div class="desc" role="cell">The sidebar Quota panel uses the <code>antex.quota</code> RPC and refreshes every 60 seconds.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Telemetry off</div>
-              <div class="desc" role="cell">serve / catalog / auth / usage / version probe force <code>ANTE_TELEMETRY=off</code>.</div>
-              <div class="state" role="cell">verified</div>
-            </div>
-          </div>
-          <p class="board-note">Status only records what has been verified. Verification methods and unfinished entries live in the README's Todo and Abandoned sections.</p>
-        </div>
+    <section class="section wrap docs-section" id="docs" aria-labelledby="docs-title">
+      <div class="section-head">
+        <h2 id="docs-title">Go deeper.</h2>
+        <p>The technical docs live in the repo's docs/ directory; the site only renders them.</p>
       </div>
-    </section>
-
-    <section class="section" id="mobile" aria-labelledby="mobile-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="mobile-title">Sit at the desk. Keep walking with your phone.</h2>
-          <p>The official OpenCode Android app is not another backend: it pairs with the same persistent antex server and drives the same live Ante session. Prompts, streaming output, approvals, AskUser, attachments, session folders, and system notifications continue on the phone; approvals can Allow / Deny (plus Always when a save scope exists) straight from the notification. No antex account, no relay.</p>
-        </div>
-        <div>
-          <div class="mobile-shot">
-            <img src="assets/mobile.png" alt="An antex session in the official OpenCode Android app">
-            <span class="mobile-caption">Real device · Pixel 9 Pro XL · official OpenCode Android app</span>
-          </div>
-          <div class="install-panel">
-            <p class="install-lead"><b>Same session, second screen</b> · official Android client · QR pairing</p>
-            <div class="command">
-              <code data-command>antex</code>
-              <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
-            </div>
-            <p class="hint">In the TUI run <code>/pair</code> and scan the QR with the official app; or run <code>antex pair --origin http://&lt;host&gt;:42100</code> in a terminal. Codes are single-use and expire in ten minutes; the token survives restarts.</p>
-            <p class="req"><b>Network:</b> direct over Wi-Fi, Tailscale, or ZeroTier; allow <code>42100/tcp</code>. The official app requires Android 13+; install it from <a href="https://github.com/anomalyco/opencode-android/releases">opencode-android Releases</a>. Full guide: <a href="docs/mobile.html">mobile docs</a>.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="rune" aria-labelledby="rune-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="rune-title">A line for the desktop, too.</h2>
-          <p>OpenCode Rune is not another backend: keep its local opencode sidecar and add antex as a second server. Open <code>Settings → Servers → Add server</code>, enter <code>http://&lt;host&gt;:42100</code> and the token/password. Local and remote use the same path; there is no launcher.</p>
-        </div>
-        <div>
-          <div class="install-panel">
-            <p class="install-lead"><b>Rune desktop</b> · Add server · same VCS / PTY / fs surface</p>
-            <div class="command">
-              <code data-command>http://&lt;host&gt;:42100</code>
-              <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
-            </div>
-            <p class="hint">Use the antex address; username <code>opencode</code>, password from pairing/token. Rune's local opencode can stay in the list.</p>
-            <p class="req"><b>Capabilities:</b> sessions, Review, Terminal, Open file, image paste with vision models; Browser is not supported. Arch packages do not include Rune itself; download the AppImage/DEB/RPM from <a href="https://github.com/anomalyco/opencode-rune/releases">opencode-rune Releases</a>; repo: <a href="https://github.com/anomalyco/opencode-rune">anomalyco/opencode-rune</a>, latest dev build normally works. Full guide: <a href="docs/rune.html">Rune docs</a>.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="install" aria-labelledby="install-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="install-title">Pick a station and connect the line.</h2>
-          <p>Install Ante first; antex only ships the shim and client. The script detects the platform, reads the latest stable release from GitHub, and verifies SHA256SUMS.</p>
-        </div>
-        <div>
-          <div class="install-panel">
-            <p class="install-lead"><b>One-line install</b> · latest stable, never a prerelease; take a preview from Releases manually.</p>
-            <div class="command">
-              <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
-              <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
-            </div>
-            <p class="hint">The script source is <a href="https://github.com/jianlongliu/antex/blob/master/script/install.sh">script/install.sh</a>; read it before running. If GitHub rate-limits you, download manually from <a href="https://github.com/jianlongliu/antex/releases">Releases</a>.</p>
-            <details class="manual">
-              <summary>Manual install / specific version</summary>
-              <div class="platform-block" data-command-set="install">
-                <div class="platforms" role="group" aria-label="Install platform">
-                  <button class="platform" type="button" data-platform="arch" aria-pressed="true">Arch Linux</button>
-                  <button class="platform" type="button" data-platform="macos" aria-pressed="false">macOS arm64</button>
-                </div>
-                <div class="command">
-                  <code data-command>pkexec pacman -U antex-&lt;version&gt;-1-x86_64.pkg.tar.zst</code>
-                  <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
-                </div>
-              </div>
-              <p class="hint">Replace <code>&lt;version&gt;</code> with the release you want. Arch installs to <code>/usr/bin</code> with <code>antex</code> and <code>antex-tui</code>; macOS puts them in <code>~/.local/bin</code>, which is not on <code>PATH</code> by default.</p>
-            </details>
-            <p class="req"><b>Requires:</b> an installed <a href="https://github.com/AntigmaLabs/ante">Ante</a> backend (source and install notes on GitHub); Arch Linux x86_64 or macOS Apple Silicon. Other platforms are untested.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="docs" aria-labelledby="docs-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="docs-title">Four lines, deeper.</h2>
-          <p>The technical docs are currently in Chinese; the landing page and install notes are bilingual. The source stays in <code>docs/</code>; the site only renders it.</p>
-        </div>
-        <div>
-          <div class="docs-list">
-            <a class="doc-row" href="docs/implementation.html">
-              <span class="line">01</span>
-              <span><h3>Implementation and acceptance</h3><p>Event order, approvals, questions, transcript replay, test switches.</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-            <a class="doc-row" href="docs/pitfalls.html">
-              <span class="line">02</span>
-              <span><h3>Pitfalls and protocol rules</h3><p>v2 API conventions, event names, critical traps, Herdr integration.</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-            <a class="doc-row" href="docs/client-patches.html">
-              <span class="line">03</span>
-              <span><h3>Client patches and upstream edits</h3><p>Home logo, language, removed entries, patch list, upstream sync.</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-            <a class="doc-row" href="docs/mobile.html">
-              <span class="line">04</span>
-              <span><h3>Mobile</h3><p>Official Android app pairing, same session, networks, security, troubleshooting.</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-            <a class="doc-row" href="docs/rune.html">
-              <span class="line">05</span>
-              <span><h3>Rune desktop</h3><p>Add server, Review, Terminal, Open file, images, known limits.</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-          </div>
-          <p class="board-note">Docs are generated from <code>docs/*.md</code> by mdBook; the site does not maintain a second copy of the text.</p>
-        </div>
+      <div class="doc-list">
+        <a href="docs/implementation.html"><b>Implementation and acceptance</b><span>Event order, approvals, questions, transcript replay, test switches.</span></a>
+        <a href="docs/pitfalls.html"><b>Pitfalls and protocol rules</b><span>v2 API conventions, event names, critical traps, Herdr integration.</span></a>
+        <a href="docs/client-patches.html"><b>Client patches and upstream</b><span>OpenTUI patches, removed entries, upstream sync.</span></a>
+        <a href="docs/mobile.html"><b>Mobile</b><span>Official Android app pairing, networks, security, troubleshooting.</span></a>
+        <a href="docs/rune.html"><b>Rune desktop</b><span>Add server, Review, Terminal, Open file, images.</span></a>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <div class="footer-brand"><b>ANTEX</b>Interface from OpenTUI, Android, and Rune; every byte of data from Ante.<br>MIT · no analytics · no tracking · 2026.12</div>
+      <div><b>ANTEX</b><span>Ante's protocol shim. Interface from OpenTUI, Android, and Rune; data from Ante.</span></div>
       <div class="footer-links">
         <a href="https://github.com/jianlongliu/antex">GitHub</a>
         <a href="https://github.com/jianlongliu/antex/releases">Releases</a>
-        <a href="https://github.com/jianlongliu/antex/blob/master/LICENSE">License</a>
         <a href="docs/">Docs</a>
         <a href="index.html" hreflang="zh-CN">中文</a>
       </div>
     </div>
+    <div class="wrap footer-bottom"><span>MIT · no analytics · no tracking · 2026.12</span><span>One binary. The protocol stays in the middle.</span></div>
   </footer>
 
   <script src="site.js"></script>

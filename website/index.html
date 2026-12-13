@@ -3,33 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>antex — 四条线，一个换乘站</title>
-  <meta name="description" content="antex 让 opencode 的 TUI 直接驱动 Ante：一个 Rust 垫片实现 opencode v2 协议，界面来自 OpenTUI，数据全部来自 Ante。官方 OpenCode Android App 可扫码接入同一个会话，OpenCode Rune 桌面端也可作为 server 接入。">
-  <meta name="theme-color" content="#f4f3ee">
-  <meta property="og:title" content="antex — 四条线，一个换乘站">
-  <meta property="og:description" content="opencode 的界面，接上 Ante 的后端。Ante 不 vendor，照常升级；手机用官方 OpenCode Android App 扫码接入同一会话；OpenCode Rune 桌面端作为另一个 server 接入。">
+  <title>antex — 一个垫片，所有客户端</title>
+  <meta name="description" content="antex 是 Ante 与 OpenTUI、Android、Rune 之间的 opencode v2 协议垫片。一个 Rust 二进制，一份共享状态，客户端只是边缘。">
+  <meta name="theme-color" content="#f4f4f0">
+  <meta property="og:title" content="antex — 一个垫片，所有客户端">
+  <meta property="og:description" content="Ante 做智能体，antex 翻译 opencode v2 协议；OpenTUI、Android 和 Rune 共用同一条会话。">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="alternate" hreflang="en" href="en.html">
-  <link rel="stylesheet" href="style.css?v=2026.12.13">
+  <link rel="stylesheet" href="landing.css?v=2026.12.13">
 </head>
 <body>
   <a class="skip" href="#main">跳到正文</a>
 
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="index.html" aria-label="antex 首页">
-        <b>ANTEX</b><span>ANTE + OPENTUI + APP + RUNE</span>
-      </a>
+      <a class="brand" href="index.html" aria-label="antex 首页">ANTEX</a>
       <nav class="site-nav" aria-label="站点导航">
-        <a href="#overview">概览</a>
-        <a href="#features">功能</a>
-        <a href="#mobile">手机</a>
-        <a href="#rune">Rune</a>
-        <a href="showcase.html">界面</a>
+        <a href="#clients">客户端</a>
+        <a href="#how">原理</a>
         <a href="#install">安装</a>
         <a href="docs/">文档</a>
-        <a href="https://github.com/jianlongliu/antex">源码</a>
+        <a href="https://github.com/jianlongliu/antex">GitHub</a>
         <a class="lang" href="en.html" lang="en" hreflang="en">EN</a>
       </nav>
     </div>
@@ -37,362 +32,135 @@
 
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
-      <div class="hero-copy">
-        <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>四条线，<br>一个换乘站。</h1>
-        <p class="lede"><b>opencode 的界面，接上 Ante 的后端。</b>antex 是中间的换乘通道：一个 Rust 垫片说 opencode 的 v2 协议，消息、工具调用和 token 全部来自 Ante。Ante 不 vendor，照常升级。官方 OpenCode Android App 也能扫码接入同一个常驻会话；OpenCode Rune 桌面端则通过自己的服务器列表接入。</p>
-        <div class="routes" aria-label="四条线路">
-          <span class="route a"><i aria-hidden="true"></i>A 线 · Ante 后端</span>
-          <span class="route b"><i aria-hidden="true"></i>B 线 · OpenTUI 界面</span>
-          <span class="route c"><i aria-hidden="true"></i>C 线 · OpenCode App</span>
-          <span class="route d"><i aria-hidden="true"></i>D 线 · OpenCode Rune</span>
-        </div>
-        <div class="hero-actions">
-          <button class="btn primary" type="button" data-copy-first>复制安装命令</button>
-          <a class="btn ghost" href="docs/">阅读文档</a>
-        </div>
-        <p class="note">Arch Linux x86_64 · macOS Apple Silicon · 需要先装 Ante · MIT</p>
+      <h1 id="hero-title">一个垫片，<br>所有客户端，<br>直达 Ante。</h1>
+      <p class="hero-lede">antex 把 OpenTUI、Android 和 Rune 接到同一个 Ante 后端。opencode v2 协议在这里翻译，会话、审批和事件只有一份。</p>
+      <div class="hero-actions">
+        <a class="button" href="#install">安装 antex</a>
+        <a class="text-link" href="docs/">阅读技术文档</a>
       </div>
+      <div class="command command-wide">
+        <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
+        <button class="copy" type="button" data-copy aria-live="polite">复制</button>
+      </div>
+      <p class="hero-note">Arch Linux · macOS Apple Silicon · 需要先装 Ante · MIT</p>
+    </section>
 
-      <div class="map-panel">
-        <div class="map-head"><span><b>线路图</b> · 架构示意</span><span>图 01 / 2026.12</span></div>
-        <div class="map-canvas">
-          <svg viewBox="0 0 760 470" role="group" aria-labelledby="map-title map-desc" preserveAspectRatio="xMidYMid meet">
-            <title id="map-title">Ante、OpenTUI、OpenCode App 与 OpenCode Rune 通过 antex 换乘的线路图</title>
-            <desc id="map-desc">蓝色 A 线代表 Ante 后端，红色 B 线代表 OpenTUI 界面，绿色 C 线代表官方 OpenCode Android App，紫色 D 线代表 OpenCode Rune 桌面端；四条线在 antex 换乘站相交。antex 是中间的协议垫片。</desc>
-            <defs>
-              <pattern id="transit-grid" width="38" height="38" patternUnits="userSpaceOnUse">
-                <path class="map-grid" d="M38 0H0V38"/>
-              </pattern>
-            </defs>
-            <rect width="760" height="470" fill="url(#transit-grid)"/>
-            <path class="rail-a" d="M-20 250 C 120 250, 150 250, 250 250 S 390 250, 430 250 S 560 250, 780 250"/>
-            <path class="rail-b" d="M470 -20 C 470 90, 470 120, 470 200 S 470 330, 470 490"/>
-            <path class="rail-c" d="M470 250 L620 400"/>
-            <path class="rail-d" d="M300 60 L470 250"/>
+    <figure class="product-shot wrap">
+      <img src="assets/home.png" alt="antex 在 OpenTUI 中真实运行的会话界面">
+      <figcaption>OpenTUI · 真实运行，不是效果图</figcaption>
+    </figure>
 
-            <a class="map-station" href="#overview" aria-label="Ante 后端">
-              <circle class="station-dot" cx="150" cy="250" r="10"/>
-              <circle class="station-core" cx="150" cy="250" r="3"/>
-            </a>
-            <a class="map-station" href="#install" aria-label="ANTEX 换乘站">
-              <circle class="station-dot" cx="470" cy="250" r="19"/>
-              <circle class="station-core" cx="470" cy="250" r="7"/>
-            </a>
-            <a class="map-station" href="#features" aria-label="Ante 工具执行">
-              <circle class="station-dot" cx="680" cy="250" r="10"/>
-              <circle class="station-core" cx="680" cy="250" r="3"/>
-            </a>
-            <a class="map-station" href="showcase.html" aria-label="OpenTUI 会话视图">
-              <circle class="station-dot" cx="470" cy="88" r="10"/>
-              <circle class="station-core" cx="470" cy="88" r="3"/>
-            </a>
-            <a class="map-station" href="#features" aria-label="OpenTUI 工具块与审批">
-              <circle class="station-dot" cx="470" cy="400" r="10"/>
-              <circle class="station-core" cx="470" cy="400" r="3"/>
-            </a>
-            <a class="map-station" href="#mobile" aria-label="OpenCode App 手机端">
-              <circle class="station-dot" cx="620" cy="400" r="10"/>
-              <circle class="station-core" cx="620" cy="400" r="3"/>
-            </a>
-            <a class="map-station" href="#rune" aria-label="OpenCode Rune 桌面端">
-              <circle class="station-dot" cx="300" cy="60" r="10"/>
-              <circle class="station-core" cx="300" cy="60" r="3"/>
-            </a>
-
-            <text class="map-label" x="150" y="222" text-anchor="middle">Ante</text>
-            <text class="map-sub" x="150" y="281" text-anchor="middle">智能体运行时</text>
-            <text class="map-label" x="500" y="239">ANTEX 换乘</text>
-            <text class="map-sub" x="430" y="279" text-anchor="end">v2 协议垫片 · Rust</text>
-            <text class="map-label" x="680" y="222" text-anchor="middle">Ante</text>
-            <text class="map-sub" x="680" y="281" text-anchor="middle">工具执行</text>
-            <text class="map-label" x="490" y="64">OpenTUI</text>
-            <text class="map-sub" x="490" y="112">会话视图 / 输入框</text>
-            <text class="map-sub" x="66" y="236">A 线 · 后端</text>
-            <text class="map-sub" x="486" y="340">B 线 · 界面</text>
-            <text class="map-sub" x="620" y="320" text-anchor="middle">C 线 · 手机</text>
-            <text class="map-label" x="680" y="371" text-anchor="middle">OpenCode App</text>
-            <text class="map-sub" x="680" y="432" text-anchor="middle">手机 · 第二块屏</text>
-            <text class="map-label" x="300" y="35" text-anchor="middle">Rune</text>
-            <text class="map-sub" x="300" y="105" text-anchor="middle">桌面 · OpenCode</text>
-            <text class="map-sub" x="300" y="128" text-anchor="middle">D 线 · 桌面</text>
-            <text class="map-label" x="490" y="390">OpenTUI</text>
-            <text class="map-sub" x="490" y="415">工具块 / 审批</text>
-          </svg>
-
-        </div>
-        <div class="mobile-route" aria-label="Ante、OpenTUI 与 OpenCode App 的换乘关系">
-          <div class="mr-stop"><span class="mr-dot a" aria-hidden="true"></span><span><b>Ante</b><em>后端 · 智能体运行时</em></span></div>
-          <div class="mr-stop"><span class="mr-dot x" aria-hidden="true"></span><span><b>antex</b><em>换乘 · v2 协议垫片</em></span></div>
-          <div class="mr-stop"><span class="mr-dot b" aria-hidden="true"></span><span><b>OpenTUI</b><em>界面 · 会话视图与输入框</em></span></div>
-          <div class="mr-stop"><span class="mr-dot c" aria-hidden="true"></span><span><b>OpenCode App</b><em>手机 · 同一会话</em></span></div>
-          <div class="mr-stop"><span class="mr-dot d" aria-hidden="true"></span><span><b>OpenCode Rune</b><em>桌面 · Add server</em></span></div>
-        </div>
-        <div class="map-legend"><span><i class="a" aria-hidden="true"></i>A 线 · Ante</span><span><i class="b" aria-hidden="true"></i>B 线 · OpenTUI</span><span><i class="c" aria-hidden="true"></i>C 线 · App</span><span><i class="d" aria-hidden="true"></i>D 线 · Rune</span><span>换乘 = 协议垫片</span><a class="map-showcase" href="showcase.html">真实界面 →</a></div>
+    <section class="section wrap" id="how" aria-labelledby="how-title">
+      <div class="section-head">
+        <h2 id="how-title">Ante 干活，antex 翻译。</h2>
+        <p>Ante 是智能体后端，负责模型、工具、会话和存档。antex 是中间那一层：把 opencode v2 的 HTTP/SSE 形状翻译成 Ante 的 Op/Evt，再把真实事件送回客户端。</p>
+      </div>
+      <div class="flow" aria-label="请求与事件路径">
+        <div><b>客户端</b><span>OpenTUI · Android · Rune</span></div>
+        <i aria-hidden="true">→</i>
+        <div><b>HTTP / SSE</b><span>opencode v2</span></div>
+        <i aria-hidden="true">→</i>
+        <div class="flow-core"><b>antex</b><span>协议垫片 · Rust</span></div>
+        <i aria-hidden="true">→</i>
+        <div><b>stdio</b><span>Op / Evt</span></div>
+        <i aria-hidden="true">→</i>
+        <div><b>Ante</b><span>agent runtime</span></div>
+      </div>
+      <div class="facts">
+        <div><b>不 vendor Ante</b><span>照常升级，只耦合协议。</span></div>
+        <div><b>一份共享状态</b><span>会话、收件箱、审批和事件只有 core 一份。</span></div>
+        <div><b>本地优先</b><span>无 antex 账号，提示词直达你的机器。</span></div>
       </div>
     </section>
 
-    <section class="install-strip" aria-labelledby="strip-title">
-      <div class="wrap install-strip-inner">
-        <div class="install-label" id="strip-title"><b>下一班 · 自动取最新正式版</b></div>
-        <div class="command-block">
+    <section class="section wrap" id="clients" aria-labelledby="clients-title">
+      <div class="section-head">
+        <h2 id="clients-title">三个客户端，不是三套状态。</h2>
+        <p>OpenTUI、Android 和 Rune 都是边缘适配器。它们可以是不同版本，但看到的是同一条会话、同一组事件、同一份 pending。</p>
+      </div>
+
+      <div class="client-list">
+        <article class="client">
+          <div class="client-name"><h3>OpenTUI</h3><span>终端</span></div>
+          <p>仓库自带的 TUI，主题、输入框、工具块和键位都在这里。安装 antex 时一起装，不需要额外客户端。</p>
+          <a href="showcase.html">看真实界面</a>
+        </article>
+        <article class="client">
+          <div class="client-name"><h3>Android</h3><span>官方 App</span></div>
+          <p>官方 OpenCode Android App 扫码接入同一个常驻服务。消息、审批、AskUser、附件和通知都在手机上继续。</p>
+          <a href="docs/mobile.html">手机接入</a>
+        </article>
+        <article class="client">
+          <div class="client-name"><h3>Rune</h3><span>桌面</span></div>
+          <p>OpenCode 的桌面客户端，在 <code>Settings → Servers → Add server</code> 里把 antex 加成第二台 server。Review、Terminal、Open file 和图片粘贴走真实路由。</p>
+          <a href="docs/rune.html">Rune 接入</a>
+        </article>
+      </div>
+    </section>
+
+    <section class="section wrap" id="capabilities" aria-labelledby="capabilities-title">
+      <div class="section-head">
+        <h2 id="capabilities-title">你看到的，都是 Ante 的真实数据。</h2>
+        <p>没有模拟回复，也没有占位事件。下面这些都在真实会话里跑过。</p>
+      </div>
+      <ul class="capability-list">
+        <li><b>流式回复</b><span>文本、思考、工具调用和审批逐事件来自 Ante。</span></li>
+        <li><b>会话</b><span>列表、恢复、删除；打开历史时从 events.jsonl 重建转录。</span></li>
+        <li><b>审批与 AskUser</b><span>权限和提问表单在客户端完成，回答回到同一条会话。</span></li>
+        <li><b>Review 与 Terminal</b><span>Rune 的 VCS、PTY 和 Open file 使用真实后端能力。</span></li>
+        <li><b>图片</b><span>视觉模型支持图片附件；antex 会压缩超大图。</span></li>
+        <li><b>断线重连</b><span>SSE 增量补发；排队消息和 pending 状态不丢。</span></li>
+      </ul>
+    </section>
+
+    <section class="section wrap install" id="install" aria-labelledby="install-title">
+      <div class="section-head">
+        <h2 id="install-title">先装 Ante，再装 antex。</h2>
+        <p>antex 只提供垫片和 OpenTUI 客户端，不替你装后端。脚本自动识别平台，读取最新正式版并校验 SHA256SUMS。</p>
+      </div>
+      <div class="install-grid">
+        <div>
           <div class="command">
             <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
             <button class="copy" type="button" data-copy aria-live="polite">复制</button>
           </div>
+          <p class="note">Arch Linux x86_64 / macOS Apple Silicon；从源码安装见 <a href="https://github.com/jianlongliu/antex#building-from-source">README</a>。</p>
         </div>
-        <a class="btn" href="#install">完整步骤</a>
-      </div>
-    </section>
-
-    <section class="section" id="overview" aria-labelledby="overview-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="overview-title">为什么是换乘，不是分叉。</h2>
-          <p>Ante 管后端，OpenTUI、OpenCode App 和 Rune 管界面；antex 不把任何一方吞进来，只在中间做协议换乘。每个客户端都能独立升级，唯一耦合点是协议。</p>
-        </div>
-        <div class="route-line">
-          <article class="stop">
-            <span class="tag">A 线 · 后端</span>
-            <h3>Ante</h3>
-            <p>模型路由、工具执行、会话状态都在你装好的 Ante 里。antex 不打包它，也不改它。</p>
-          </article>
-          <article class="stop">
-            <span class="tag">换乘站 · 垫片</span>
-            <h3>antex</h3>
-            <p>一个 Rust 二进制实现 opencode v2 的 server 协议；事件、审批、提问、会话列表都从这里过。</p>
-          </article>
-          <article class="stop">
-            <span class="tag">B 线 · 界面</span>
-            <h3>OpenTUI</h3>
-            <p>opencode 自带的 TUI 负责你看到的会话视图、输入框、工具块和键位。</p>
-          </article>
-          <article class="stop">
-            <span class="tag">D 线 · 桌面</span>
-            <h3>OpenCode Rune</h3>
-            <p>Rune 自己的桌面界面；Review、Terminal、Open file 直接读 antex 的 VCS/PTY/fs 路由。</p>
-          </article>
+        <div class="install-links">
+          <a href="https://github.com/jianlongliu/antex/releases">Releases</a>
+          <a href="https://github.com/AntigmaLabs/ante">安装 Ante</a>
+          <a href="docs/">技术文档</a>
         </div>
       </div>
+      <p class="note">Rune 是独立客户端：Arch 包不带它，从 <a href="https://github.com/anomalyco/opencode-rune/releases">opencode-rune Releases</a> 自己下载；手机装官方 OpenCode Android App。</p>
     </section>
 
-    <section class="section" id="features" aria-labelledby="features-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="features-title">你看到的，都是 Ante 的真实数据。</h2>
-          <p>没有模拟回复，没有占位事件。下面这些都在真机上跑通过；未完成与遗弃的入口不在这里假装有。</p>
-        </div>
-        <div>
-          <div class="board" role="table" aria-label="功能与实测状态">
-            <div class="sr-only" role="row">
-              <div role="columnheader">功能</div>
-              <div role="columnheader">说明</div>
-              <div role="columnheader">状态</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>流式文本</div>
-              <div class="desc" role="cell">助手回复逐字出现，思考块单独显示为 <code>+ Thought</code>。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>工具调用</div>
-              <div class="desc" role="cell">Bash、Read、Write、Glob、Grep、WebFetch、WebSearch、Agent、AskUser 按客户端自己的单元格渲染。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>审批</div>
-              <div class="desc" role="cell">Ante 暂停时 TUI 或手机弹 <code>Permission required</code>，批准后继续执行。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>提问表单</div>
-              <div class="desc" role="cell">AskUser 的选项落在客户端表单里，选择后作为下一条用户消息回到 Ante。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>手机客户端</div>
-              <div class="desc" role="cell">官方 OpenCode Android App 扫码配对，共用同一条 live 会话；审批、AskUser、附件、会话目录都可用。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>Rune 桌面端</div>
-              <div class="desc" role="cell">Rune 用 Add server 接入同一台 antex；Review、Terminal、Open file 和图片粘贴走真实路由。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>手机通知</div>
-              <div class="desc" role="cell">回合完成、审批、AskUser 通知官方 App；审批通知可直接 Allow / Deny，能保存规则时带 Always。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>会话列表与恢复</div>
-              <div class="desc" role="cell">读 <code>~/.ante/sessions</code>；打开历史会话时从 <code>events.jsonl</code> 重放。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>会话 id</div>
-              <div class="desc" role="cell">列表、<code>GET /api/session/{id}</code> 和推送共用客户端 id；映射存在 <code>~/.ante/sessions/client_ids.json</code>，可手工修复。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>自动压缩</div>
-              <div class="desc" role="cell">Ante 按 <code>compact_at</code>（默认 90% 上下文）自动压缩；手机和 TUI 收到同一组 Compaction 事件。手动 <code>/compact</code> 也走这条通道。</div>
-              <div class="state" role="cell">Ante 驱动</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>并发会话</div>
-              <div class="desc" role="cell">每个会话独立 Ante runtime；默认最多 8 个，空闲 30 分钟回收，全忙时新 prompt 返回 429。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>排队与插队</div>
-              <div class="desc" role="cell">回合中排队，<code>ctrl+s</code> 把排队消息插进当前回合。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>额度面板</div>
-              <div class="desc" role="cell">侧栏 Quota 面板走 <code>antex.quota</code> RPC，60 秒刷新。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-            <div class="board-row" role="row">
-              <div class="feature" role="cell"><i aria-hidden="true"></i>遥测关闭</div>
-              <div class="desc" role="cell">serve / catalog / auth / usage / version probe 全部强制 <code>ANTE_TELEMETRY=off</code>。</div>
-              <div class="state" role="cell">已实测</div>
-            </div>
-          </div>
-          <p class="board-note">状态只写已经验证过的事实。未完成项的验证法与入口见 README 的 Todo / Abandoned 两节。</p>
-        </div>
+    <section class="section wrap docs-section" id="docs" aria-labelledby="docs-title">
+      <div class="section-head">
+        <h2 id="docs-title">读深一点。</h2>
+        <p>技术文档固定写在仓库的 docs/，站点只做渲染。</p>
       </div>
-    </section>
-
-    <section class="section" id="mobile" aria-labelledby="mobile-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="mobile-title">桌面坐下，手机接着走。</h2>
-          <p>官方 OpenCode Android App 不是另一个后端：它扫码接入同一个常驻 antex server，驱动同一条 live Ante 会话。消息、流式输出、工具审批、AskUser、附件、会话目录和系统通知都在手机上继续；审批可以直接从通知栏 Allow / Deny（能保存规则时还有 Always）。没有 antex 账号，也没有中转。</p>
-        </div>
-        <div>
-          <div class="mobile-shot">
-            <img src="assets/mobile.png" alt="antex 会话在官方 OpenCode Android App 中运行">
-            <span class="mobile-caption">真机 · Pixel 9 Pro XL · 官方 OpenCode Android App</span>
-          </div>
-          <div class="install-panel">
-            <p class="install-lead"><b>同一条会话，第二块屏</b> · 官方 Android 客户端 · 二维码配对</p>
-            <div class="command">
-              <code data-command>antex</code>
-              <button class="copy" type="button" data-copy aria-live="polite">复制</button>
-            </div>
-            <p class="hint">TUI 里执行 <code>/pair</code>，用官方 App 扫二维码；或者在终端跑 <code>antex pair --origin http://&lt;host&gt;:42100</code>。配对码十分钟、单次有效；token 重启不丢。</p>
-            <p class="req"><b>网络：</b>同 Wi-Fi、Tailscale 或 ZeroTier 直连；<code>42100/tcp</code> 记得放行。官方 App 要求 Android 13+，从 <a href="https://github.com/anomalyco/opencode-android/releases">opencode-android Releases</a> 安装。完整说明见 <a href="docs/mobile.html">移动端文档</a>。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="rune" aria-labelledby="rune-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="rune-title">桌面也有一条线。</h2>
-          <p>OpenCode Rune 不是另一个后端：它保留自己的本地 opencode sidecar，把 antex 当成另一台 server。打开 <code>Settings → Servers → Add server</code>，填 <code>http://&lt;host&gt;:42100</code> 和 token/密码；本机和远程都走这条路，不需要启动器。</p>
-        </div>
-        <div>
-          <div class="install-panel">
-            <p class="install-lead"><b>Rune 桌面客户端</b> · Add server · 同一套 VCS / PTY / fs 能力</p>
-            <div class="command">
-              <code data-command>http://&lt;host&gt;:42100</code>
-              <button class="copy" type="button" data-copy aria-live="polite">复制</button>
-            </div>
-            <p class="hint">Server 地址填 antex；用户名 <code>opencode</code>，密码填 token/配对密码。Rune 自己的本地 opencode 可以继续保留，两者互不替代。</p>
-            <p class="req"><b>能力：</b>会话、Review、Terminal、Open file、图片粘贴（视觉模型）；Browser 面板暂不支持。Arch 包不带 Rune 本体，从 <a href="https://github.com/anomalyco/opencode-rune/releases">opencode-rune Releases</a> 自己下载 AppImage/DEB/RPM；仓库见 <a href="https://github.com/anomalyco/opencode-rune">anomalyco/opencode-rune</a>，一般最新 dev 版即可。完整说明见 <a href="docs/rune.html">Rune 文档</a>。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="install" aria-labelledby="install-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="install-title">选一个站台，把线接上。</h2>
-          <p>先装好 Ante；antex 只提供垫片和客户端，不替你装后端。脚本自动识别平台，读取 GitHub 的最新正式版，并校验 SHA256SUMS。</p>
-        </div>
-        <div>
-          <div class="install-panel">
-            <p class="install-lead"><b>一键安装</b> · 自动取最新正式版；预览版（rc）不会被选中，需要时从 <a href="https://github.com/jianlongliu/antex/releases">Releases</a> 手动取。</p>
-            <div class="command">
-              <code data-command>curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/install.sh | bash</code>
-              <button class="copy" type="button" data-copy aria-live="polite">复制</button>
-            </div>
-            <p class="hint">脚本源码在 <a href="https://github.com/jianlongliu/antex/blob/master/script/install.sh">script/install.sh</a>，安装前可以先读。GitHub 被限流时，去 <a href="https://github.com/jianlongliu/antex/releases">Releases</a> 手动下载。</p>
-            <details class="manual">
-              <summary>手动安装 / 指定版本</summary>
-              <div class="platform-block" data-command-set="install">
-                <div class="platforms" role="group" aria-label="安装平台">
-                  <button class="platform" type="button" data-platform="arch" aria-pressed="true">Arch Linux</button>
-                  <button class="platform" type="button" data-platform="macos" aria-pressed="false">macOS arm64</button>
-                </div>
-                <div class="command">
-                  <code data-command>pkexec pacman -U antex-&lt;version&gt;-1-x86_64.pkg.tar.zst</code>
-                  <button class="copy" type="button" data-copy aria-live="polite">复制</button>
-                </div>
-              </div>
-              <p class="hint">把 <code>&lt;version&gt;</code> 换成 Releases 里的实际版本号。Arch 包装到 <code>/usr/bin</code>，含 <code>antex</code>、<code>antex-tui</code>；macOS 的 <code>~/.local/bin</code> 默认不在 <code>PATH</code>。</p>
-            </details>
-            <p class="req"><b>依赖：</b>已安装的 <a href="https://github.com/AntigmaLabs/ante">Ante</a>（agent 后端）；Arch Linux x86_64 或 macOS Apple Silicon；其他平台未实测。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="docs" aria-labelledby="docs-title">
-      <div class="wrap section-grid">
-        <div class="section-head">
-          <h2 id="docs-title">四条线路，往深处走。</h2>
-          <p>技术分册目前是中文；主页与安装说明提供英文。文档源仍在仓库的 <code>docs/</code>，站点只做渲染。</p>
-        </div>
-        <div>
-          <div class="docs-list">
-            <a class="doc-row" href="docs/implementation.html">
-              <span class="line">01</span>
-              <span><h3>实现与验收</h3><p>事件顺序、审批、提问、记录回读、验收开关。</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-            <a class="doc-row" href="docs/pitfalls.html">
-              <span class="line">02</span>
-              <span><h3>坑与协议约定</h3><p>v2 API 约定、事件名、关键坑、Herdr 集成。</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-            <a class="doc-row" href="docs/client-patches.html">
-              <span class="line">03</span>
-              <span><h3>客户端补丁与上游魔改</h3><p>首页 logo、语言、入口、补丁清单、同步上游。</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-            <a class="doc-row" href="docs/mobile.html">
-              <span class="line">04</span>
-              <span><h3>移动端</h3><p>官方 Android App 配对、同一会话、网络、安全与排查。</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-            <a class="doc-row" href="docs/rune.html">
-              <span class="line">05</span>
-              <span><h3>Rune 桌面端</h3><p>Add server、Review、Terminal、Open file、图片与已知限制。</p></span>
-              <span class="arrow" aria-hidden="true">→</span>
-            </a>
-          </div>
-          <p class="board-note">文档由 mdBook 从 <code>docs/*.md</code> 生成；不在这里另维护一份正文。</p>
-        </div>
+      <div class="doc-list">
+        <a href="docs/implementation.html"><b>实现与验收</b><span>事件顺序、审批、提问、记录回读、验收开关。</span></a>
+        <a href="docs/pitfalls.html"><b>坑与协议约定</b><span>v2 API 约定、事件名、关键坑、Herdr 集成。</span></a>
+        <a href="docs/client-patches.html"><b>客户端补丁与上游</b><span>OpenTUI 补丁、入口屏蔽、跟上游同步。</span></a>
+        <a href="docs/mobile.html"><b>移动端</b><span>官方 Android App 配对、网络、安全与排查。</span></a>
+        <a href="docs/rune.html"><b>Rune 桌面端</b><span>Add server、Review、Terminal、Open file、图片。</span></a>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <div class="footer-brand"><b>ANTEX</b>界面来自 OpenTUI / Android / Rune；所有数据来自 Ante。<br>MIT · 无统计 · 无跟踪 · 2026.12</div>
+      <div><b>ANTEX</b><span>Ante 的协议垫片。界面来自 OpenTUI、Android 和 Rune，数据来自 Ante。</span></div>
       <div class="footer-links">
         <a href="https://github.com/jianlongliu/antex">GitHub</a>
         <a href="https://github.com/jianlongliu/antex/releases">Releases</a>
-        <a href="https://github.com/jianlongliu/antex/blob/master/LICENSE">License</a>
-        <a href="docs/">文档</a>
+        <a href="docs/">Docs</a>
         <a href="en.html" hreflang="en">English</a>
       </div>
     </div>
+    <div class="wrap footer-bottom"><span>MIT · 无统计 · 无跟踪 · 2026.12</span><span>用一个二进制，把协议留在中间。</span></div>
   </footer>
 
   <script src="site.js"></script>
