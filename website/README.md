@@ -8,7 +8,7 @@ Static landing pages plus mdBook docs. The docs source stays in `../docs/`; the 
 ./website/build.sh
 ```
 
-Output: `website/build/` (ignored by git). The build downloads Overpass and Overpass Mono from Google Fonts and needs `mdbook`.
+Output: `website/build/` (ignored by git). The build uses the bundled Overpass fonts and needs `mdbook` for the docs book.
 
 ## Preview
 

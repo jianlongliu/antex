@@ -29,6 +29,7 @@
   --red: #b23a2b;
   --red-dark: #8f2e24;
   --green: #2f7d5a;
+  --purple: #6b3fa0;
   --yellow: #e9b949;
   --white: #ffffff;
   --sans: "Overpass", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -306,6 +307,10 @@ html[lang="en"] .hero h1 {
   background: var(--green);
 }
 
+.route.d i {
+  background: var(--purple);
+}
+
 .hero-actions {
   display: flex;
   flex-wrap: wrap;
@@ -437,6 +442,13 @@ html[lang="en"] .hero h1 {
   fill: none;
 }
 
+.rail-d {
+  stroke: var(--purple);
+  stroke-width: 11;
+  stroke-linecap: round;
+  fill: none;
+}
+
 .station-dot {
   fill: var(--panel);
   stroke: var(--ink);
@@ -511,6 +523,10 @@ html[lang="en"] .hero h1 {
 
 .map-legend .c {
   background: var(--green);
+}
+
+.map-legend .d {
+  background: var(--purple);
 }
 
 .map-showcase {
@@ -660,7 +676,7 @@ html[lang="en"] .hero h1 {
 .route-line {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1.5rem;
   padding-top: 1.1rem;
 }
@@ -672,7 +688,7 @@ html[lang="en"] .hero h1 {
   right: 0.45rem;
   top: 1.55rem;
   height: 0.45rem;
-  background: linear-gradient(90deg, var(--blue) 0 46%, var(--ink) 46% 54%, var(--red) 54% 100%);
+  background: linear-gradient(90deg, var(--blue) 0 28%, var(--yellow) 28% 42%, var(--red) 42% 64%, var(--purple) 64% 100%);
 }
 
 .stop {
@@ -692,12 +708,20 @@ html[lang="en"] .hero h1 {
   background: var(--paper);
 }
 
-.stop:first-child::before {
+.stop:nth-child(1)::before {
   background: var(--blue);
 }
 
-.stop:last-child::before {
+.stop:nth-child(2)::before {
+  background: var(--yellow);
+}
+
+.stop:nth-child(3)::before {
   background: var(--red);
+}
+
+.stop:nth-child(4)::before {
+  background: var(--purple);
 }
 
 .stop h3 {
@@ -1060,7 +1084,7 @@ html[lang="en"] .hero h1 {
     bottom: 0.8rem;
     width: 0.45rem;
     height: auto;
-    background: linear-gradient(180deg, var(--blue) 0 46%, var(--ink) 46% 54%, var(--red) 54% 100%);
+    background: linear-gradient(180deg, var(--blue) 0 28%, var(--yellow) 28% 42%, var(--red) 42% 64%, var(--purple) 64% 100%);
   }
 
   .stop {
@@ -1188,6 +1212,10 @@ html[lang="en"] .hero h1 {
 
   .mr-dot.c {
     background: var(--green);
+  }
+
+  .mr-dot.d {
+    background: var(--purple);
   }
 
   .mr-stop b {

@@ -1,9 +1,9 @@
 <div align="center">
 
-# ANTEX = ANTE AGENT + OPENTUI + OPENCODE APP
+# ANTEX = ANTE AGENT + OPENTUI + OPENCODE APP + RUNE
 
-**Ante's agent backend, wearing OpenTUI's interface — and the official OpenCode Android app on your phone.**
-**Ante 的智能体后端，穿 OpenTUI 的界面，手机上是官方 OpenCode Android App。**
+**Ante's agent backend, wearing OpenTUI's interface — with the official OpenCode Android app and OpenCode Rune at the edge.**
+**Ante 的智能体后端，穿 OpenTUI 的界面；手机是官方 OpenCode Android App，桌面可接 OpenCode Rune。**
 
 Interface, theme and keybindings come from OpenTUI; the phone runs the official OpenCode Android app; every byte of data comes from Ante.
 界面、主题、键位来自 OpenTUI；手机端是官方 OpenCode Android App；所有数据来自 Ante。
@@ -53,11 +53,14 @@ Interface, theme and keybindings come from OpenTUI; the phone runs the official 
 ## What it is
 
 ```
-OpenTUI (opencode's interface, built from this repo)   ← interface
-        ↕  opencode protocol (implemented here — the "shim")
-antex (this repo, one binary)
-        ↕  ante-sdk / `ante serve --stdio`
-Ante (installed by you: official script, `ante update`)
+OpenTUI (TUI)        Android app        OpenCode Rune (desktop)   ← three client edges
+        \                 |                 /
+         \       opencode v2 HTTP/SSE     /
+                      antex (this repo, one binary — the "shim")
+                              |
+                        ante-sdk / `ante serve --stdio`
+                              |
+                   Ante (installed by you: official script, `ante update`)
 ```
 
 Ante is **not** vendored here and needs no special build — install yours, upgrade it as you like.
@@ -67,11 +70,14 @@ The only coupling is the protocol. If Ante changes it, the fix is usually a bump
 ## 这是什么
 
 ```
-OpenTUI（opencode 的界面，本仓库自己编的）   ← 界面
-        ↕  opencode 协议（本仓库实现的「垫片」）
-antex（垫片，本仓库，一个二进制）
-        ↕  ante-sdk / `ante serve --stdio`
-Ante（你自己装的：官方脚本装、`ante update` 升级）
+OpenTUI（TUI）        Android App        OpenCode Rune（桌面）   ← 三个客户端边缘
+        \                 |                 /
+         \       opencode v2 HTTP/SSE     /
+                  antex（本仓库一个二进制，协议「垫片」）
+                              |
+                        ante-sdk / `ante serve --stdio`
+                              |
+                   Ante（你自己装的：官方脚本装、`ante update` 升级）
 ```
 
 **Ante 不在本仓库里，也不用管它**——你装你的、它更它的，垫片按它的协议趴在上面。
@@ -79,7 +85,7 @@ Ante（你自己装的：官方脚本装、`ante update` 升级）
 
 ## Multi-client architecture
 
-The shim is one state owner with three clients at its edge. **`core` owns every shared
+The shim is one state owner with three client edges: OpenTUI, Android, and Rune. **`core` owns every shared
 session, turn, transcript, inbox, approval and event; `adapters/*` only translate the wire
 shape and launch the client.** A client can be deleted without touching the other two.
 
@@ -143,15 +149,16 @@ fixture. Core tests stay green and the other clients are unchanged.
 Ante is not an HTTP upstream: the SDK spawns `ante serve --stdio`, and the driver speaks
 `Op` / `Evt` over stdio. One child runs per live session runtime.
 
-Rune connects through its own `Settings → Servers → Add server`. There is no launcher: Rune
-keeps its local opencode sidecar and antex as separate servers, so a launcher that forced
-`--no-local-server` would break using both at once.
+Rune is the third edge: it connects through its own `Settings → Servers → Add server`. There
+is no launcher; Rune keeps its local opencode sidecar and antex as separate servers, so a
+launcher that forced `--no-local-server` would break using both at once. Rune gets Review,
+Terminal and Open file from the same `/api/vcs*`, persistent-PTY and `/api/fs/*` routes.
 
 The tree is still `src/main.rs`-centric while the split lands; **new client-specific code goes
 in `adapters/*`**, and new shared behavior goes in `core` — never `if rune` / `if android` in
 the core.
 
-同一套状态核心，三个客户端只是边缘适配器。**共享的会话、回合、转录、收件箱、审批和事件
+同一套状态核心，OpenTUI、Android、Rune 三个客户端只是边缘适配器。**共享的会话、回合、转录、收件箱、审批和事件
 只有 `core` 一份；`adapters/*` 只做 wire 翻译和启动，不持有第二份状态。**删掉一个客户端
 不应该动到另外两个，也不应该让 core 测试变红。
 
@@ -193,6 +200,8 @@ Per-feature implementation notes and verification steps live in [`docs/implement
 | **Common commands** | `/compact`, `/rename`, `/copy`, `/export`, `/stats`, `/skills` — all backed by real Ante data |
 | **Interactions** | Model picker, `shift+tab` permission mode, `@` file completion, Herdr status reporting, full boot API. Multi-tab is temporarily disabled (`tabs.mode = "off"`) |
 | **Phone client** | The official OpenCode Android app pairs over QR and shares the same live session: prompts, approvals, AskUser forms, attachments, session folders. Token auth; no antex account, and prompts go straight to your machine. Push notifications use OpenCode's official end-to-end encrypted relay. Verified on a Pixel 9 Pro XL / Android 17 |
+| **Rune desktop** | Add antex in `Settings → Servers → Add server`; Review, Terminal, Open file and image paste use the real routes. Rune keeps its own local opencode sidecar; Browser is not supported |
+
 | **Phone notifications** | Finished turns, permission requests and AskUser questions can notify the official Android app. Permission notifications reply Allow / Deny, plus Always when the server can name the save scope. Per-device and per-session `all` / `attention` / `none` levels, per-device and global pauses; the relay only sees an AES-256-GCM box |
 | **Undo / redo** (`/undo`, `/redo`) | Wired to `Op::RewindSession`. Ante really rewrites its own `events.jsonl` and `meta.json` — this is not a UI overlay. Ante only rewinds an input **this** connection sent; a resumed conversation's earlier turns answer `out of reach` |
 | **`!` commands** | Run a shell command from the composer; output and exit code land in the transcript. Backed by `Op::ShellInput`, one request per `ShellOutput` |
@@ -249,6 +258,7 @@ yourself. `ante rage` is a manual, redacted bug-report bundle, not automatic tel
 | **常用命令** | `/compact`、`/rename`、`/copy`、`/export`、`/stats`、`/skills`——全部有真接口 |
 | **交互** | 模型选择、`shift+tab` 权限模式、`@` 文件补全、Herdr 状态上报、boot 接口全套。多标签**临时**关掉（`tabs.mode = "off"`） |
 | **手机客户端** | 官方 OpenCode Android App 扫码配对，共用同一条 live 会话：发消息、审批、AskUser、附件、会话目录。token 鉴权；无 antex 账号，提示词直达你的机器；推送通知走 OpenCode 官方 relay，端到端加密。已在 Pixel 9 Pro XL / Android 17 实测 |
+| **Rune 桌面端** | 在 `Settings → Servers → Add server` 里加 antex；Review、Terminal、Open file、图片粘贴走真实路由。Rune 保留自己的本地 opencode sidecar；Browser 暂不支持 |
 | **手机通知** | 回合完成、工具审批、AskUser 问题可通知官方 Android App。审批通知可直接 Allow / Deny；服务端能给出保存范围时还有 Always。设备级/会话级 `all` / `attention` / `none`，设备级与全局暂停；relay 只看到 AES-256-GCM 密文 |
 | **回溯**（`/undo`、`/redo`） | 接到 Ante 的 `Op::RewindSession`。**Ante 会改写自己的 `events.jsonl` 与 `meta.json`**，不是前端遮一层。Ante 只能回溯**本连接自己发过**的输入；恢复旧会话后再撤回更早的回合会被 Ante 拒绝（`out of reach`） |
 | **`!` 命令** | composer 里 `!cmd` 直接跑 shell，输出与退出码进转录，走 `Op::ShellInput`，一个请求换一个 `ShellOutput` |
@@ -456,6 +466,15 @@ A loopback request that carries `X-Forwarded-For`, `Forwarded`, `X-Real-IP` or `
 
 Limitations: in-session `/cd`, background shells, server media references and slash commands other than `/compact` are unsupported; `/fork` works for the current conversation or a boundary sent by this process. AskUser forms, permissions, session folders and file uploads (`$TMPDIR/uploads`) work. Sessions are independent: each has its own Ante connection, so the TUI and phone can stay on different sessions and run them concurrently. The session list reports one public id per conversation (the client id when known, otherwise Ante's archive id), backed by `~/.ante/sessions/client_ids.json` and the archive's `client_id.txt`; the JSON is hand-editable, so both clients address the same conversation.
 
+### Rune desktop
+
+OpenCode Rune speaks the same v2 HTTP/SSE API. antex does not launch it: install Rune yourself, then add the shim as a second server.
+
+- `Settings → Servers → Add server`: address `http://<host>:42100`, username `opencode`, password from pairing or `ANTEX_TOKEN`.
+- Keep Rune's local opencode sidecar if you want both; the shim is just another server.
+- Review, Terminal, Open file and image paste use the real `/api/vcs*`, persistent-PTY, `/api/fs/*` and `/api/model` routes. Browser is not supported.
+- No `antex-rune` launcher; local and remote use the same Add server flow. Full matrix: [`docs/rune.md`](docs/rune.md).
+
 ## 使用
 
 无参数直接复用 `42100` 的常驻服务：需要时自动启用包的 systemd user unit，然后把 TUI 当客户端连上去；TUI 退出不会停服务，手机连接也不断。没有可用的用户服务时才回落到本地临时 shim：
@@ -523,6 +542,15 @@ tailscale serve --bg http://127.0.0.1:41999
 回环请求如果带 `X-Forwarded-For`、`Forwarded`、`X-Real-IP` 或 `CF-Connecting-IP`，会被当代理流量拒绝，除非设 `ANTEX_TRUST_PROXY=1` 或提供有效 token。只有可信代理（Cloudflare Access、Tailscale Serve、SSH 隧道）确实是入口时才开这个开关。
 
 限制：会话内 `/cd`、后台 shell、服务端 media 引用、除 `/compact` 外的 slash 命令不支持；`/fork` 只支持当前会话或本进程发送过的边界。AskUser 表单、审批、会话目录和附件上传（`$TMPDIR/uploads`）可用。每个会话有独立的 Ante 连接，TUI 和手机可以停在不同会话上并发跑；会话列表对一条对话只报一个公开 id（知道客户端 id 就用它，否则用 Ante 存档 id），映射存在 `~/.ante/sessions/client_ids.json`，存档目录的 `client_id.txt` 是副本；JSON 可手工修复，两端因此指向同一条会话。
+
+### Rune 桌面端
+
+OpenCode Rune 说同一套 v2 HTTP/SSE 协议。antex 不负责启动它：自己装 Rune，再把垫片当成第二台 server。
+
+- `Settings → Servers → Add server`：地址 `http://<host>:42100`，用户名 `opencode`，密码用配对 token 或 `ANTEX_TOKEN`。
+- 想同时用 Rune 本地 opencode 和 antex，就保留它的 sidecar；两者是并列 server。
+- Review、Terminal、Open file、图片粘贴分别走真实的 `/api/vcs*`、persistent-PTY、`/api/fs/*` 和 `/api/model`；Browser 暂不支持。
+- 没有 `antex-rune` 启动器；本机和远程都走 Add server。完整矩阵见 [`docs/rune.md`](docs/rune.md)。
 
 ---
 

@@ -1,6 +1,6 @@
 # antex 技术文档
 
-antex 是 Ante 与 OpenTUI 之间的协议垫片。这里收四份细节分册：实现过程、协议坑、客户端补丁和移动端；它们是 [README](https://github.com/jianlongliu/antex/blob/master/README.md) 的细节分册，不是入门材料。站点首页见 [antex 站点](../index.html)。
+antex 是 Ante 与 OpenTUI 之间的协议垫片。这里收五份细节分册：实现过程、协议坑、客户端补丁、移动端和 Rune 桌面端；它们是 [README](https://github.com/jianlongliu/antex/blob/master/README.md) 的细节分册，不是入门材料。站点首页见 [antex 站点](../index.html)。
 
 <div class="docs-route">
   <a class="docs-stop" href="implementation.html">
@@ -23,6 +23,11 @@ antex 是 Ante 与 OpenTUI 之间的协议垫片。这里收四份细节分册�
     <strong>移动端</strong>
     <span>官方 Android App 配对、同一会话、网络与安全。</span>
   </a>
+  <a class="docs-stop" href="rune.html">
+    <span class="docs-num">05 · Rune</span>
+    <strong>Rune 桌面端</strong>
+    <span>Add server、Review、Terminal、Open file、图片与已知限制。</span>
+  </a>
 </div>
 
 ## 使用前提
@@ -30,4 +35,5 @@ antex 是 Ante 与 OpenTUI 之间的协议垫片。这里收四份细节分册�
 - 先装好 [Ante](https://github.com/AntigmaLabs/ante)；antex 不打包后端。
 - 支持 Arch Linux x86_64 与 macOS Apple Silicon；其他平台没有实测。
 - 手机端使用官方 OpenCode Android App（`ai.opencode.mobilecode`，Android 13+），通过二维码配对同一个常驻服务，见 [移动端](mobile.md)。
+- 桌面端使用 OpenCode Rune 自带的 `Settings → Servers → Add server` 接入同一个服务，见 [Rune 桌面端](rune.md)。
 - 文档随源码走：正文在仓库的 `docs/`，站点只做渲染。

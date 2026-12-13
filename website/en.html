@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>antex — three lines, one interchange</title>
-  <meta name="description" content="antex lets opencode's TUI drive Ante: one Rust shim implements opencode's v2 server protocol, the interface comes from OpenTUI, and every byte of data comes from Ante. The official OpenCode Android app can pair with the same live session.">
+  <title>antex — four lines, one interchange</title>
+  <meta name="description" content="antex lets opencode's TUI drive Ante: one Rust shim implements opencode's v2 server protocol, the interface comes from OpenTUI, and every byte of data comes from Ante. The official OpenCode Android app can pair with the same live session, and OpenCode Rune can attach as another server.">
   <meta name="theme-color" content="#f4f3ee">
-  <meta property="og:title" content="antex — three lines, one interchange">
-  <meta property="og:description" content="opencode's interface, wired to Ante's backend. Ante stays unvendored; the official OpenCode Android app pairs with the same session over QR.">
+  <meta property="og:title" content="antex — four lines, one interchange">
+  <meta property="og:description" content="opencode's interface, wired to Ante's backend. Ante stays unvendored; the official OpenCode Android app pairs with the same session over QR, and OpenCode Rune attaches as another server.">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="alternate" hreflang="zh-CN" href="index.html">
-  <link rel="stylesheet" href="style.css?v=2026.12.08">
+  <link rel="stylesheet" href="style.css?v=2026.12.13">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -19,12 +19,13 @@
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="brand" href="en.html" aria-label="antex home">
-        <b>ANTEX</b><span>ANTE + OPENTUI + APP</span>
+        <b>ANTEX</b><span>ANTE + OPENTUI + APP + RUNE</span>
       </a>
       <nav class="site-nav" aria-label="Site">
         <a href="#overview">Overview</a>
         <a href="#features">Features</a>
         <a href="#mobile">Mobile</a>
+        <a href="#rune">Rune</a>
         <a href="showcase-en.html">Interface</a>
         <a href="#install">Install</a>
         <a href="docs/">Docs</a>
@@ -37,12 +38,13 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>Three lines.<br>One interchange.</h1>
-        <p class="lede"><b>opencode's interface, wired to Ante's backend.</b> antex is the interchange between them: one Rust shim speaks opencode's v2 server protocol while every message, tool call, and token comes from Ante. Ante stays unvendored and upgrades on its own. The official OpenCode Android app can pair with the same persistent session by QR.</p>
-        <div class="routes" aria-label="Three lines">
+        <h1 id="hero-title"><span class="route-mark" aria-hidden="true"></span>Four lines.<br>One interchange.</h1>
+        <p class="lede"><b>opencode's interface, wired to Ante's backend.</b> antex is the interchange between them: one Rust shim speaks opencode's v2 server protocol while every message, tool call, and token comes from Ante. Ante stays unvendored and upgrades on its own. The official OpenCode Android app can pair with the same persistent session by QR; OpenCode Rune attaches through its own server list.</p>
+        <div class="routes" aria-label="Four lines">
           <span class="route a"><i aria-hidden="true"></i>A line · Ante backend</span>
           <span class="route b"><i aria-hidden="true"></i>B line · OpenTUI interface</span>
           <span class="route c"><i aria-hidden="true"></i>C line · OpenCode App</span>
+          <span class="route d"><i aria-hidden="true"></i>D line · OpenCode Rune</span>
         </div>
         <div class="hero-actions">
           <button class="btn primary" type="button" data-copy-first>Copy install command</button>
@@ -55,8 +57,8 @@
         <div class="map-head"><span><b>Line map</b> · architecture</span><span>Figure 01 / 2026.12</span></div>
         <div class="map-canvas">
           <svg viewBox="0 0 760 470" role="group" aria-labelledby="map-title map-desc" preserveAspectRatio="xMidYMid meet">
-            <title id="map-title">Ante, OpenTUI and the OpenCode app meet at the antex interchange</title>
-            <desc id="map-desc">The blue A line is the Ante backend, the red B line is the OpenTUI interface, and the green C line is the official OpenCode Android app; all three meet at the antex interchange. antex is the protocol shim in the middle.</desc>
+            <title id="map-title">Ante, OpenTUI, the OpenCode app, and OpenCode Rune meet at the antex interchange</title>
+            <desc id="map-desc">The blue A line is the Ante backend, the red B line is the OpenTUI interface, the green C line is the official OpenCode Android app, and the purple D line is the OpenCode Rune desktop client; all four meet at the antex interchange. antex is the protocol shim in the middle.</desc>
             <defs>
               <pattern id="transit-grid" width="38" height="38" patternUnits="userSpaceOnUse">
                 <path class="map-grid" d="M38 0H0V38"/>
@@ -66,6 +68,7 @@
             <path class="rail-a" d="M-20 250 C 120 250, 150 250, 250 250 S 390 250, 430 250 S 560 250, 780 250"/>
             <path class="rail-b" d="M470 -20 C 470 90, 470 120, 470 200 S 470 330, 470 490"/>
             <path class="rail-c" d="M470 250 L620 400"/>
+            <path class="rail-d" d="M300 60 L470 250"/>
 
             <a class="map-station" href="#overview" aria-label="Ante backend">
               <circle class="station-dot" cx="150" cy="250" r="10"/>
@@ -91,6 +94,10 @@
               <circle class="station-dot" cx="620" cy="400" r="10"/>
               <circle class="station-core" cx="620" cy="400" r="3"/>
             </a>
+            <a class="map-station" href="#rune" aria-label="OpenCode Rune desktop client">
+              <circle class="station-dot" cx="300" cy="60" r="10"/>
+              <circle class="station-core" cx="300" cy="60" r="3"/>
+            </a>
 
             <text class="map-label" x="150" y="222" text-anchor="middle">Ante</text>
             <text class="map-sub" x="150" y="281" text-anchor="middle">agent runtime</text>
@@ -105,6 +112,9 @@
             <text class="map-sub" x="620" y="320" text-anchor="middle">C line · phone</text>
             <text class="map-label" x="680" y="371" text-anchor="middle">OpenCode App</text>
             <text class="map-sub" x="680" y="432" text-anchor="middle">phone · second screen</text>
+            <text class="map-label" x="300" y="35" text-anchor="middle">Rune</text>
+            <text class="map-sub" x="300" y="105" text-anchor="middle">desktop · OpenCode</text>
+            <text class="map-sub" x="300" y="128" text-anchor="middle">D line · desktop</text>
             <text class="map-label" x="490" y="390">OpenTUI</text>
             <text class="map-sub" x="490" y="415">tools / approvals</text>
           </svg>
@@ -114,8 +124,9 @@
           <div class="mr-stop"><span class="mr-dot x" aria-hidden="true"></span><span><b>antex</b><em>interchange · v2 protocol shim</em></span></div>
           <div class="mr-stop"><span class="mr-dot b" aria-hidden="true"></span><span><b>OpenTUI</b><em>interface · session view and composer</em></span></div>
           <div class="mr-stop"><span class="mr-dot c" aria-hidden="true"></span><span><b>OpenCode App</b><em>phone · same session</em></span></div>
+          <div class="mr-stop"><span class="mr-dot d" aria-hidden="true"></span><span><b>OpenCode Rune</b><em>desktop · Add server</em></span></div>
         </div>
-        <div class="map-legend"><span><i class="a" aria-hidden="true"></i>A line · Ante</span><span><i class="b" aria-hidden="true"></i>B line · OpenTUI</span><span><i class="c" aria-hidden="true"></i>C line · App</span><span>Interchange = protocol shim</span><a class="map-showcase" href="showcase-en.html">Real interface →</a></div>
+        <div class="map-legend"><span><i class="a" aria-hidden="true"></i>A line · Ante</span><span><i class="b" aria-hidden="true"></i>B line · OpenTUI</span><span><i class="c" aria-hidden="true"></i>C line · App</span><span><i class="d" aria-hidden="true"></i>D line · Rune</span><span>Interchange = protocol shim</span><a class="map-showcase" href="showcase-en.html">Real interface →</a></div>
       </div>
     </section>
 
@@ -136,7 +147,7 @@
       <div class="wrap section-grid">
         <div class="section-head">
           <h2 id="overview-title">Why an interchange, not a fork.</h2>
-          <p>Ante owns the backend; OpenTUI and the OpenCode app own the interface. antex swallows neither. Each client upgrades independently; the protocol is the only coupling.</p>
+          <p>Ante owns the backend; OpenTUI, the OpenCode app, and Rune own the interface. antex swallows neither. Each client upgrades independently; the protocol is the only coupling.</p>
         </div>
         <div class="route-line">
           <article class="stop">
@@ -153,6 +164,11 @@
             <span class="tag">B line · interface</span>
             <h3>OpenTUI</h3>
             <p>opencode's own TUI owns the session view, composer, tool blocks, and keybindings you see.</p>
+          </article>
+          <article class="stop">
+            <span class="tag">D line · desktop</span>
+            <h3>OpenCode Rune</h3>
+            <p>Rune's own desktop UI; Review, Terminal, and Open file read antex's real VCS, PTY, and fs routes.</p>
           </article>
         </div>
       </div>
@@ -195,6 +211,11 @@
               <div class="feature" role="cell"><i aria-hidden="true"></i>Phone client</div>
               <div class="desc" role="cell">The official OpenCode Android app pairs by QR and shares the same live session: prompts, approvals, AskUser, attachments, and session folders all work.</div>
               <div class="state" role="cell">verified</div>
+            </div>
+            <div class="board-row" role="row">
+              <div class="feature" role="cell"><i aria-hidden="true"></i>Rune desktop</div>
+              <div class="desc" role="cell">Rune attaches with Add server; Review, Terminal, Open file, and image paste use the real routes.</div>
+              <div class="state" role="cell">Verified</div>
             </div>
             <div class="board-row" role="row">
               <div class="feature" role="cell"><i aria-hidden="true"></i>Phone notifications</div>
@@ -266,6 +287,26 @@
       </div>
     </section>
 
+    <section class="section" id="rune" aria-labelledby="rune-title">
+      <div class="wrap section-grid">
+        <div class="section-head">
+          <h2 id="rune-title">A line for the desktop, too.</h2>
+          <p>OpenCode Rune is not another backend: keep its local opencode sidecar and add antex as a second server. Open <code>Settings → Servers → Add server</code>, enter <code>http://&lt;host&gt;:42100</code> and the token/password. Local and remote use the same path; there is no launcher.</p>
+        </div>
+        <div>
+          <div class="install-panel">
+            <p class="install-lead"><b>Rune desktop</b> · Add server · same VCS / PTY / fs surface</p>
+            <div class="command">
+              <code data-command>http://&lt;host&gt;:42100</code>
+              <button class="copy" type="button" data-copy aria-live="polite">Copy</button>
+            </div>
+            <p class="hint">Use the antex address; username <code>opencode</code>, password from pairing/token. Rune's local opencode can stay in the list.</p>
+            <p class="req"><b>Capabilities:</b> sessions, Review, Terminal, Open file, image paste with vision models; Browser is not supported. Full guide: <a href="docs/rune.html">Rune docs</a>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="section" id="install" aria-labelledby="install-title">
       <div class="wrap section-grid">
         <div class="section-head">
@@ -303,7 +344,7 @@
     <section class="section" id="docs" aria-labelledby="docs-title">
       <div class="wrap section-grid">
         <div class="section-head">
-          <h2 id="docs-title">Three lines, deeper.</h2>
+          <h2 id="docs-title">Four lines, deeper.</h2>
           <p>The technical docs are currently in Chinese; the landing page and install notes are bilingual. The source stays in <code>docs/</code>; the site only renders it.</p>
         </div>
         <div>
@@ -328,6 +369,11 @@
               <span><h3>Mobile</h3><p>Official Android app pairing, same session, networks, security, troubleshooting.</p></span>
               <span class="arrow" aria-hidden="true">→</span>
             </a>
+            <a class="doc-row" href="docs/rune.html">
+              <span class="line">05</span>
+              <span><h3>Rune desktop</h3><p>Add server, Review, Terminal, Open file, images, known limits.</p></span>
+              <span class="arrow" aria-hidden="true">→</span>
+            </a>
           </div>
           <p class="board-note">Docs are generated from <code>docs/*.md</code> by mdBook; the site does not maintain a second copy of the text.</p>
         </div>
@@ -337,7 +383,7 @@
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <div class="footer-brand"><b>ANTEX</b>Interface, theme, and keybindings from OpenTUI; every byte of data from Ante.<br>MIT · no analytics · no tracking · 2026.12</div>
+      <div class="footer-brand"><b>ANTEX</b>Interface from OpenTUI, Android, and Rune; every byte of data from Ante.<br>MIT · no analytics · no tracking · 2026.12</div>
       <div class="footer-links">
         <a href="https://github.com/jianlongliu/antex">GitHub</a>
         <a href="https://github.com/jianlongliu/antex/releases">Releases</a>

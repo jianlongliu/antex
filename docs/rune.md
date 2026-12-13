@@ -23,16 +23,19 @@ antex 服务仍跑在 macOS/Arch 主机上；Windows 只跑 Rune，所以不需�
 
 ## 当前支持
 
-以 Rune `0.0.0-dev-588` 实测（2026-12-11）：
+以 Rune `0.0.0-dev-588` 实测（2026-12-13）：
 
 | 能力 | 状态 |
 | --- | --- |
 | 首页、会话列表、完整转录、模型目录 | 已实测 |
 | 新建会话、prompt、SSE、回复渲染 | 已实测（`Reply with exactly: PONG` → `PONG`） |
 | `GET /api/fs/read/*` 原始字节 | 已实现；目录逃逸和 symlink 越界都拒绝 |
-| Review / VCS（`/api/vcs`、`status`、`branch`、`diff`、`base`） | 已实现（git working/branch diff） |
-| permission / form / inbox 的 Rune 端交互 | 路由已有（TUI/Android 在用），Rune 端未实测 |
-| Terminal / `persistentPty` | 已实现最小版本：session 级 shell PTY 的 list/create、get/update/snapshot/delete、connect-token 与 WebSocket attach（`attached`/`replay_complete`/原始输出/`resized`/`exited`，支持 `cursor`、`role=controller/observer`、`input_protocol=0/1`） |
+| Review / VCS（`/api/vcs`、`status`、`branch`、`diff`、`base`） | 已实测（git working/branch diff；Review 面板能显示文件与 patch） |
+| Terminal / `persistentPty` | 已实测（创建、attach、输入输出、resize、关闭；controller/takeover 与 added/updated/removed 事件已接） |
+| Open file（`fs/list`/`fs/find`/`fs/read`） | 已实测（目录逐级展开、搜索、Range/ETag） |
+| 图片粘贴 | 已实测；`/api/model` 按 `support_vision` 投影 `input: ["text","image"]`，antex 会把超大图压到预算内 |
+| 撤回 / undo | 已实测（本进程发送的 prompt；resumed 旧 turn 受 Ante 限制报 `out of reach`） |
+| permission / form / inbox 的 Rune 端交互 | 路由已有（TUI/Android 在用），Rune 端未完整实测 |
 | `worktree` / `artifacts` / `media` / `jobs` / `automations` | 未支持；`GET /api/info` 的 `capabilities` 里报 `false` |
 
 Terminal 的已知限制：输出回放默认 2 MiB，可用 `ANTEX_PTY_REPLAY_BYTES` 调到 64 MiB（64 KiB–64 MiB），超出后靠 snapshot checkpoint 恢复；`handoff` 返回 `null`（不迁移 PTY），`shutdown` 关闭全部 PTY；标题跟随 shell 的 OSC 0/2，重命名写入 `userTitle`。WebSocket 用 `/connect?ticket=…` 的单次 ticket 过外层鉴权，由 handler 消费校验；没有 ticket 的连接仍要求常规鉴权。Rune `0.0.0-dev-588` 已实测 Terminal 面板可创建、attach、输入输出。
@@ -41,6 +44,7 @@ Terminal 的已知限制：输出回放默认 2 MiB，可用 `ANTEX_PTY_REPLAY_B
 
 ## 注意
 
+- 手机 App 当前没有撤回入口，也不会发 `revert` 请求；Rune 的撤回可用。服务端协议已支持，纯 adapter 无法给手机加 UI。
 - Rune 只有 `dev` 通道，没有 stable；每 6 小时可发版，dev 构建默认自动更新。测试期间锁一个 build，并关掉自动检查。
 - 桌面端专属路由和字段变化比核心协议快；新能力走 `features/*` + capability，不进 core 的客户端分支。
 - 需要发送 prompt 的 headless 验证要同时给 `--harness-writes` 和 `RUNE_DIRS_ROOT`，否则 headless 只读不写。
