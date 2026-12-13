@@ -856,14 +856,15 @@ fn load_pending(path: Option<&std::path::Path>) -> HashMap<String, Vec<Value>> {
         }
     };
     // Any turn that was live at the previous shutdown is gone with the old
-    // process. Its accepted-but-unread prompts must come back as queued work,
-    // not as "steer" (which would tell the next pump they were already handed
-    // over).
+    // process. A `sent` entry means Ante had already echoed it back and owns it
+    // in the resumed transcript; re-queueing it would run the prompt twice.
+    // Queued/steer entries were never accepted, so they come back as queued work.
     parsed
         .into_iter()
         .filter_map(|(session, mut queue)| {
             queue.retain(|item| {
-                item.get("id").and_then(Value::as_str).is_some()
+                item["delivery"] != "sent"
+                    && item.get("id").and_then(Value::as_str).is_some()
                     && item
                         .get("payload")
                         .and_then(|payload| payload.get("text"))
@@ -2988,17 +2989,21 @@ impl Store {
             let mut queues = self.pending.lock().ok()?;
             let queue = queues.get_mut(&self.canonical_session(session))?;
             let position = queue.iter().position(|item| {
+                if item["delivery"] == "sent" {
+                    return false;
+                }
                 let id = item["id"].as_str().unwrap_or("");
                 let display = item["payload"]["text"].as_str().unwrap_or("");
                 let staged = self.sent_text(id);
                 let sent = staged.as_deref().unwrap_or(display);
                 sent == echoed || sent == stripped || stripped.starts_with(sent)
             })?;
-            // Take the matched entry out: two identical prompts in the queue
-            // would otherwise both resolve to the first one, and the second
-            // would only be acknowledged by the turn-end sweep.
+            // Keep the entry until the step boundary. Removing it here was what
+            // made an accepted-but-unread prompt vanish across a restart: the
+            // in-memory `acked` note died with the process, while `pending`
+            // no longer had the item to settle.
             let id = queue[position]["id"].as_str()?.to_string();
-            queue.remove(position);
+            queue[position]["delivery"] = json!("sent");
             id
         };
         self.save_pending();
@@ -3116,7 +3121,7 @@ impl Store {
         };
         let mut steers = Vec::new();
         queue.retain(|item| {
-            if item["delivery"] == "steer" {
+            if item["delivery"] == "steer" || item["delivery"] == "sent" {
                 steers.push(item.clone());
                 return false;
             }
@@ -9940,8 +9945,9 @@ async fn flush_after_turn(store: &Store, finished: &str) {
 fn requeue_unread_steers(store: &Store, session: &str, acked: Vec<String>) -> usize {
     let mut unread = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    // `ack_text` removes an accepted prompt from the hold queue and only keeps
-    // its id in `acked`; the delivery ledger is the surviving copy of its item.
+    // `ack_text` marks an accepted prompt `sent` and keeps it until the step
+    // boundary; the delivery ledger is the surviving copy if the turn ends
+    // before that boundary.
     for id in acked {
         if !seen.insert(id.clone()) {
             continue;
@@ -12179,13 +12185,20 @@ mod tests {
         let mut queues = HashMap::new();
         queues.insert(
             "ses_a".to_string(),
-            vec![json!({
-                "id": "msg_queued", "sessionID": "ses_a", "delivery": "steer",
-                "time": { "created": 1 }, "payload": { "text": "queued text" },
-            })],
+            vec![
+                json!({
+                    "id": "msg_queued", "sessionID": "ses_a", "delivery": "steer",
+                    "time": { "created": 1 }, "payload": { "text": "queued text" },
+                }),
+                json!({
+                    "id": "msg_sent", "sessionID": "ses_a", "delivery": "sent",
+                    "time": { "created": 2 }, "payload": { "text": "already accepted" },
+                }),
+            ],
         );
         write_pending(&path, &queues).expect("write pending");
         let loaded = load_pending(Some(&path));
+        assert_eq!(loaded["ses_a"].len(), 1);
         assert_eq!(loaded["ses_a"][0]["id"], json!("msg_queued"));
         assert_eq!(loaded["ses_a"][0]["delivery"], json!("queue"));
         assert_eq!(loaded["ses_a"][0]["payload"]["text"], json!("queued text"));
@@ -14685,7 +14698,18 @@ mod tests {
         );
         assert_eq!(store.ack_text("ses_a", "same").as_deref(), Some("msg_1"));
         assert_eq!(store.ack_text("ses_a", "same").as_deref(), Some("msg_2"));
-        assert!(store.pending.lock().unwrap().get("ses_a").unwrap().is_empty());
+        {
+            let queues = store.pending.lock().unwrap();
+            let queue = queues.get("ses_a").expect("both accepted prompts are held");
+            assert_eq!(queue.len(), 2);
+            assert!(queue.iter().all(|item| item["delivery"] == json!("sent")));
+        }
+        let acked = store.take_acked("ses_a");
+        assert_eq!(acked, vec!["msg_1".to_string(), "msg_2".to_string()]);
+        for id in acked {
+            store.forget_pending("ses_a", &id);
+        }
+        assert!(store.queued("ses_a").is_empty());
     }
 
     /// The hand-over record is only useful for recent prompts; it must not grow
