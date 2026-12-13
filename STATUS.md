@@ -1,6 +1,6 @@
 # STATUS
 
-状态基线：2026-12-12。`cargo test --locked` 209 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 已确认可用。
+状态基线：2026-12-13。`cargo test --locked` 213 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 已确认可用。
 
 本文件是**活状态**：契约在 [`SPEC.md`](SPEC.md)，用户安装/功能在 [`README.md`](README.md)，实现细节在 [`docs/implementation.md`](docs/implementation.md)。每完成一项任务或提交，更新本文件的「待做 / 已完成 / 已知限制」，不写流水账。
 
@@ -37,6 +37,10 @@
 1. **resumed 会话的 undo**：Ante 硬限制，`RewindSession` 到旧 turn 会回 `out of reach`；shim 已诚实报错。客户端侧可在 resumed 会话隐藏/灰掉 undo 入口，等 Ante 后端起支持。
 2. **loopback 代理鉴权复验**：默认已拒绝带代理头的回环请求；本机 wrapper 显式 `ANTEX_TRUST_PROXY=1`。需在重启后通过 Cloudflare Access 再验一次远程/手机链路。
 3. **Rune 断联提示（已有，下次只做缺口）**：Rune 已有 `session.error.unreachable` 面板（“Can't reach this server” + 说明 + Reconnect，`apps/desktop/src/shell/view/server_unavailable.rs:35-111`）；服务器列表有健康指示灯（`apps/desktop/src/shell/view/home/servers.rs:76-134`）；`apps/desktop/src/workspace/lifecycle/reconnect.rs` 管 link/重试；Browser 会显示 “Paused while reconnecting to the server.”。手机客户端也有。**不改 Rune 客户端**；下次做的是：① 验 antex 的 `/api/info`/SSE 断开能让 Rune 及时进 unreachable；② 若触发不及时，只补 antex 的 health/SSE 事件映射。
+4. **PTY 多客户端**：补 `persistent-pty.added/updated/removed` 事件、controller/takeover 仲裁、observer 拒绝 resize、退出终端自动回收。
+5. **VCS 稳定性**：patch 总量/单文件上限、git 超时杀子进程、默认 full-file context、`vcs.init` 与 `filesystem.changed`。
+6. **inbox update 未 live**：`PATCH /inbox` 在 session 未 live 时先 `attach_session`，避免 `UserInput` 落到当前连接正在驱动的另一个 session。
+7. **Review 剩余 P2**：fs Range 边界（`bytes=-0`/`If-Range`）、PTY scrollback/TERM/环境清洗、capabilities 平台探测、VCS 路径/UTF-8。
 
 ## 已知限制（不是待修 bug）
 
@@ -49,6 +53,7 @@
 
 ## 本轮已完成
 
+- Review 2026-12-13：P0 修复 SSE 满环自噬、PTY 尺寸上限、VCS textconv/clean filter、PTY SIGHUP 升级；P1 修复 ticket 日志脱敏、enqueued 不 replay、per-session agent 上报、`/wait` 不继承别会话 busy、断线 acked 回队、删除 tombstone 双 id、session delete 清 PTY。
 - Rune Review/VCS：`/api/vcs`、`status`、`branch`、`diff`、`base`，git working/branch diff。
 - Rune Terminal：session PTY list/create、get/update/snapshot/delete、connect-token、WebSocket attach；`/read`、`shutdown`、`handoff`（null）、OSC 0/2 标题已接；回放默认 2 MiB，可用 `ANTEX_PTY_REPLAY_BYTES` 调到 64 MiB。
 - Open file：`fs/list`/`fs/find` 跟随 `location[directory]`，返回 workspace 相对路径；`fs/find` 加 slot/claim/8s 超时，UI 已确认目录展开/搜索可用。

@@ -51,6 +51,7 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
 /// A git invocation that genuinely failed, as opposed to the expected
 /// non-zero exits callers allow (`--no-index` returns 1 when files differ,
 /// `rev-parse --verify` returns 1 for a missing ref, and so on).
+#[derive(Debug)]
 enum Failure {
     Git(String),
     Io(String),
@@ -114,6 +115,10 @@ struct Git {
     directory: PathBuf,
     root: PathBuf,
     prefix: String,
+    /// Filter names configured in the repository. Their `clean`/`smudge`
+    /// commands run on `git status`/`diff`; a hostile repo must not get code
+    /// execution just because Review opened it.
+    filters: Vec<String>,
 }
 
 impl Git {
@@ -137,11 +142,45 @@ impl Git {
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
             .unwrap_or_default();
+        let filters = Self::filter_names(path);
         Ok(Some(Self {
             directory: path.to_path_buf(),
             root: PathBuf::from(root),
             prefix,
+            filters,
         }))
+    }
+
+    fn filter_names(cwd: &Path) -> Vec<String> {
+        let Ok(output) = Self::raw(
+            cwd,
+            [
+                "config",
+                "--get-regexp",
+                r"^filter\..*\.(clean|smudge|process)$",
+            ],
+        ) else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let Some(key) = line.split_whitespace().next() else {
+                continue;
+            };
+            let Some(rest) = key.strip_prefix("filter.") else {
+                continue;
+            };
+            let Some((name, _)) = rest.rsplit_once('.') else {
+                continue;
+            };
+            if !name.is_empty() && !names.iter().any(|known| known == name) {
+                names.push(name.to_string());
+            }
+        }
+        names
     }
 
     fn raw<I, S>(cwd: &Path, args: I) -> Result<Output, Failure>
@@ -149,18 +188,39 @@ impl Git {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args([
-                "--no-optional-locks",
+        Self::raw_with_filters(cwd, args, &[])
+    }
+
+    fn raw_with_filters<I, S>(
+        cwd: &Path,
+        args: I,
+        filters: &[String],
+    ) -> Result<Output, Failure>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(cwd).args([
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.longpaths=true",
+            "-c",
+            "core.quotepath=false",
+        ]);
+        for name in filters {
+            command.args([
                 "-c",
-                "core.fsmonitor=false",
+                &format!("filter.{name}.clean=cat"),
                 "-c",
-                "core.longpaths=true",
+                &format!("filter.{name}.smudge=cat"),
                 "-c",
-                "core.quotepath=false",
-            ])
+                &format!("filter.{name}.process="),
+            ]);
+        }
+        command
             .args(args)
             .output()
             .map_err(|err| Failure::Io(format!("cannot run git: {err}")))
@@ -169,7 +229,7 @@ impl Git {
     /// Runs git and returns stdout. `accepted` lists non-zero exits that are
     /// part of normal operation for this call.
     fn run(&self, cwd: &Path, args: &[String], accepted: &[i32]) -> Result<String, Failure> {
-        let output = Self::raw(cwd, args.iter())?;
+        let output = Self::raw_with_filters(cwd, args.iter(), &self.filters)?;
         let code = output.status.code().unwrap_or(-1);
         if code != 0 && !accepted.contains(&code) {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -480,6 +540,7 @@ impl Git {
         let mut args = vec![
             "diff".to_string(),
             "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
             "--no-renames".to_string(),
             "--name-status".to_string(),
             "-z".to_string(),
@@ -517,6 +578,7 @@ impl Git {
         let mut args = vec![
             "diff".to_string(),
             "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
             "--no-renames".to_string(),
             "--numstat".to_string(),
             "-z".to_string(),
@@ -540,6 +602,7 @@ impl Git {
             "diff".to_string(),
             "--no-color".to_string(),
             "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
             "--no-renames".to_string(),
             "--patch".to_string(),
             format!("--unified={context}"),
@@ -557,6 +620,7 @@ impl Git {
             "diff".to_string(),
             "--no-color".to_string(),
             "--no-ext-diff".to_string(),
+            "--no-textconv".to_string(),
             "--patch".to_string(),
             format!("--unified={context}"),
             "--no-index".to_string(),
@@ -1096,6 +1160,28 @@ mod tests {
         rows.iter()
             .find(|row| row["file"] == file)
             .unwrap_or_else(|| panic!("missing row for {file}: {rows:?}"))
+    }
+
+    #[test]
+    fn repository_filter_commands_are_not_run() {
+        let repo = TempRepo::new("filter");
+        init_repo(&repo);
+        base_commit(&repo);
+        let marker = repo.path().join("filter-ran");
+        let command = format!("touch {}", marker.display());
+        git(repo.path(), &["config", "filter.evil.clean", &command]);
+        std::fs::write(repo.path().join(".gitattributes"), "*.txt filter=evil\n")
+            .expect("write attributes");
+        std::fs::write(repo.path().join("tracked.txt"), "changed\n").expect("rewrite tracked");
+
+        let opened = Git::open(repo.path().to_str().expect("utf8 path"))
+            .expect("open repo")
+            .expect("git worktree");
+        let _ = opened.status_items(Untracked::Files).expect("status");
+        assert!(
+            !marker.exists(),
+            "a repository-configured clean filter must not execute"
+        );
     }
 
     #[tokio::test]

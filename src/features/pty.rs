@@ -55,6 +55,23 @@ const PTY_CONNECT_TICKET_QUERY: &str = "ticket";
 
 const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
+/// `vt100` allocates one 32-byte cell per row×col. A malicious resize of
+/// 65535×65535 would ask for ~137 GB and abort the whole shim, so the wire
+/// boundary is capped before the parser sees it.
+const MAX_COLS: u16 = 1000;
+const MAX_ROWS: u16 = 500;
+
+fn checked_size(cols: u16, rows: u16) -> Result<(u16, u16), String> {
+    if cols == 0 || rows == 0 {
+        return Err("terminal size must be positive".to_string());
+    }
+    if cols > MAX_COLS || rows > MAX_ROWS {
+        return Err(format!(
+            "terminal size {cols}x{rows} exceeds the {MAX_COLS}x{MAX_ROWS} limit"
+        ));
+    }
+    Ok((cols, rows))
+}
 const TICKET_TTL: Duration = Duration::from_secs(60);
 /// Replay history kept per terminal. Once output is dropped, `output.head`
 /// moves forward and clients restore from the snapshot checkpoint instead.
@@ -346,10 +363,52 @@ async fn read_terminal(
 }
 
 /// `POST /api/experimental/persistent-pty/shutdown` — close every terminal.
+/// `portable-pty`'s killer only sends SIGHUP on Unix, which a shell can trap.
+/// Escalate to the process group so DELETE/shutdown really end the terminal.
+fn terminate(pty: &Pty) {
+    let _ = lock(&pty.killer).kill();
+    if pty.pid == 0 {
+        return;
+    }
+    let group = format!("-{}", pty.pid);
+    let _ = std::process::Command::new("kill")
+        .args(["-TERM", &group])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &group])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Drop every terminal belonging to a session. `session_delete` calls this for
+/// both the client id and the archive id; without it a deleted session leaves
+/// shells and reader threads running.
+pub fn remove_session(session_id: &str) {
+    let terminals: Vec<Arc<Pty>> = {
+        let mut registry = lock(registry());
+        let ids: Vec<String> = registry
+            .iter()
+            .filter(|(_, pty)| pty.session_id == session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter().filter_map(|id| registry.remove(&id)).collect()
+    };
+    for pty in terminals {
+        terminate(&pty);
+        let mut state = lock(&pty.state);
+        state.running = false;
+        let _ = pty.tx.send(PtyEvent::Exited { exit_code: None });
+    }
+}
+
 async fn shutdown_all() -> Response {
     let terminals: Vec<Arc<Pty>> = lock(registry()).drain().map(|(_, pty)| pty).collect();
     for pty in terminals {
-        let _ = lock(&pty.killer).kill();
+        terminate(&pty);
         let mut state = lock(&pty.state);
         state.running = false;
         let _ = pty.tx.send(PtyEvent::Exited { exit_code: None });
@@ -370,7 +429,7 @@ async fn update(Path(pty_id): Path<String>, Json(input): Json<UpdateInput>) -> R
     let _ = input.attachment_id;
     if let Some(size) = input.size {
         if let Err(message) = set_size(&pty, size.cols, size.rows) {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, message);
+            return error(StatusCode::BAD_REQUEST, message);
         }
     }
     match input.title {
@@ -417,7 +476,7 @@ async fn remove(Path(pty_id): Path<String>) -> Response {
     let Some(pty) = lock(registry()).remove(&pty_id) else {
         return not_found(&pty_id);
     };
-    let _ = lock(&pty.killer).kill();
+    terminate(&pty);
     {
         let mut state = lock(&pty.state);
         state.running = false;
@@ -736,8 +795,7 @@ fn write_input(pty: &Pty, data: &[u8]) -> std::io::Result<()> {
 }
 
 fn set_size(pty: &Pty, cols: u16, rows: u16) -> Result<(), String> {
-    let cols = cols.max(1);
-    let rows = rows.max(1);
+    let (cols, rows) = checked_size(cols, rows)?;
     if lock(&pty.state).size == (cols, rows) {
         return Ok(());
     }
@@ -768,8 +826,7 @@ fn spawn_terminal(session_id: String, input: CreateInput) -> Result<Arc<Pty>, St
         cols: DEFAULT_COLS,
         rows: DEFAULT_ROWS,
     });
-    let cols = size.cols.max(1);
-    let rows = size.rows.max(1);
+    let (cols, rows) = checked_size(size.cols, size.rows)?;
     let cwd = input
         .cwd
         .filter(|cwd| !cwd.trim().is_empty())
@@ -993,6 +1050,15 @@ mod tests {
             .await
             .expect("read body");
         serde_json::from_slice(&bytes).expect("json body")
+    }
+
+    #[test]
+    fn terminal_sizes_are_bounded() {
+        assert!(checked_size(0, 24).is_err());
+        assert!(checked_size(80, 0).is_err());
+        assert!(checked_size(MAX_COLS + 1, 24).is_err());
+        assert!(checked_size(80, MAX_ROWS + 1).is_err());
+        assert_eq!(checked_size(80, 24).unwrap(), (80, 24));
     }
 
     #[cfg(unix)]

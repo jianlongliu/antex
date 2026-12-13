@@ -2313,6 +2313,10 @@ struct Store {
     event_seq: Arc<std::sync::atomic::AtomicU64>,
     event_log: Arc<Mutex<std::collections::VecDeque<(u64, Value, bool)>>>,
     event_index: Arc<Mutex<HashMap<String, u64>>>,
+    /// Serializes seq allocation, ring insertion and the live broadcast. Without
+    /// it two publishers can broadcast seq 10 before seq 9; the live cursor
+    /// advances to 10 and drops 9 as "already seen".
+    publish_gate: Arc<Mutex<()>>,
     /// The mobile push registry. Empty in tests; loaded from `state_dir` in a
     /// real serve.
     push: Arc<push::PushState>,
@@ -2347,6 +2351,7 @@ impl Store {
             event_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             event_log: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             event_index: Arc::new(Mutex::new(HashMap::new())),
+            publish_gate: Arc::new(Mutex::new(())),
             push: Arc::new(push::PushState::from_env()),
             last_used: Arc::new(std::sync::atomic::AtomicI64::new(now_ms())),
             ante: Ante::new(),
@@ -3263,6 +3268,12 @@ impl Store {
         location: Option<Value>,
     ) {
         self.touch();
+        // The whole publish is one transaction: seq allocation, ring insertion
+        // and the broadcast must reach live subscribers in the same order.
+        let _publish = self
+            .publish_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut event = json!({
             "id": uid("evt"),
@@ -3297,23 +3308,30 @@ impl Store {
             if let Ok(mut index) = self.event_index.lock() {
                 index.insert(id.to_string(), seq);
             }
-            // `session.inbox.delivered` is live-only: replaying it after a
-            // reconnect drags every already-answered prompt below its answer.
-            // Deltas are reconstructible from the matching `.ended` event
-            // (which carries the full text). Keeping every token in the replay
+            // `session.inbox.delivered` and `.enqueued` are live-only: replaying
+            // an old `enqueued` without its matching `delivered` re-adds an
+            // already-answered prompt to the client's pending list. Deltas are
+            // reconstructible from the matching `.ended` event (which carries
+            // the full text). Keeping every token in the replay
             // ring let one long answer evict the step/tool/durable events a
             // reconnecting client actually needs.
             let replayable = name != "session.inbox.delivered"
+                && name != "session.inbox.enqueued"
                 && !name.ends_with(".delta")
                 && name != "session.tool.progress";
             if let Ok(mut log) = self.event_log.lock() {
                 log.push_back((seq, event.clone(), replayable));
                 while log.len() > 1024 {
-                    // Evict the oldest non-replayable frame first; only if the
-                    // ring is entirely durable does the oldest durable one go.
+                    // Evict the oldest non-replayable frame first; never the
+                    // frame that just filled the ring. If every older frame is
+                    // durable, drop the oldest durable one instead.
+                    let last = log.len().saturating_sub(1);
                     let victim = log
                         .iter()
-                        .position(|(_, _, replayable)| !*replayable)
+                        .take(last)
+                        .enumerate()
+                        .find(|(_, (_, _, replayable))| !*replayable)
+                        .map(|(index, _)| index)
                         .unwrap_or(0);
                     let Some((_, old, _)) = log.remove(victim) else {
                         break;
@@ -3353,6 +3371,19 @@ impl Store {
             .ok()
             .and_then(|slot| slot.clone())
             .unwrap_or_else(active_model)
+    }
+
+    /// The agent a session actually runs with. The list/get responses used to
+    /// report the process default, which made a per-session `yolo` look like
+    /// `auto` in the UI while the prompt still ran unrestricted.
+    fn agent_for(&self, session: &str) -> String {
+        let canonical = self.canonical_session(session);
+        self.ante
+            .agents
+            .lock()
+            .ok()
+            .and_then(|agents| agents.get(&canonical).cloned())
+            .unwrap_or_else(|| reported_agent().to_string())
     }
 
     /// The variant the client last committed, in the client's own vocabulary
@@ -3766,14 +3797,32 @@ fn client_route(method: &Method, path: &str) -> bool {
                 || path.ends_with("/shell")))
 }
 
-async fn log_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    // A pairing code is a single-use bearer credential; it must not land in
-    // `/tmp/antex.log` either.
-    let path = if req.uri().path().starts_with("/auth/connect/") {
-        "/auth/connect/<redacted>".to_string()
-    } else {
-        req.uri().to_string()
+fn redact_uri(uri: &str) -> String {
+    if uri.starts_with("/auth/connect/") {
+        return "/auth/connect/<redacted>".to_string();
+    }
+    let Some((path, query)) = uri.split_once('?') else {
+        return uri.to_string();
     };
+    let query = query
+        .split('&')
+        .map(|pair| {
+            let key = pair.split('=').next().unwrap_or("");
+            if matches!(key, "ticket" | "token" | "code") {
+                format!("{key}=<redacted>")
+            } else {
+                pair.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{path}?{query}")
+}
+
+async fn log_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    // Pairing codes and PTY tickets are bearer credentials; neither may land
+    // in `/tmp/antex.log`.
+    let path = redact_uri(&req.uri().to_string());
     if client_logging() && client_route(req.method(), req.uri().path()) {
         log_line(&format!(
             "client: {} {} {}",
@@ -4525,6 +4574,16 @@ async fn spawn_ante(store: Store) {
         // dead pipe, and dropping the last `OpSender` closes the child's stdin,
         // which is how it learns to exit.
         *store.ante.ops.lock().await = None;
+        // An input Ante echoed but no step consumed must go back to the queue
+        // before the link state is forgotten. Leaving it in `acked` let the next
+        // connection's first step mark it delivered without ever reading it.
+        if let Some(session) = store.ante.live_id() {
+            let acked = store.take_acked(&session);
+            if !acked.is_empty() {
+                let count = requeue_unread_steers(&store, &session, acked);
+                log_line(&format!("ante: 断线时把 {count} 条未读 prompt 放回队列"));
+            }
+        }
         store.ante.forget_link_state();
         // 一连好过 5 秒的就算了结，退避从第一次重来（多数情况是主机刚被人
         // 重启）；紧接着又断才算「一直在失败」，退避才往上走。
@@ -6840,20 +6899,23 @@ async fn session_wait(State(store): State<Store>, Path(id): Path<String>) -> Res
     let id = store.canonical_session(&id);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
-        // Keep the global turn check: interrupt and rewind still act on the one
-        // live Ante turn, and a wait for B must not return before A settles.
-        // The per-session check covers a queued session whose phase was already
-        // recorded but whose global busy flag has not flipped yet.
-        let queued = store
-            .pending
-            .lock()
-            .map(|queues| {
-                queues.get(&id).is_some_and(|items| {
-                    items.iter().any(|item| item["delivery"] == json!("queue"))
+        // Keep the global turn check scoped to this session: a wait for B must
+        // not inherit A's busy flag when B has no runtime. A queued prompt only
+        // keeps the wait alive when this session actually has a runtime that
+        // can flush it; otherwise a queue-only session would burn the full 20s.
+        let live_here = store.ante.live_id().as_deref() == Some(id.as_str());
+        let has_runtime = store.existing_runtime(&id).is_some();
+        let queued = has_runtime
+            && store
+                .pending
+                .lock()
+                .map(|queues| {
+                    queues.get(&id).is_some_and(|items| {
+                        items.iter().any(|item| item["delivery"] == json!("queue"))
+                    })
                 })
-            })
-            .unwrap_or(true);
-        let active = store.ante.busy() || store.ante.execution_active(&id) || queued;
+                .unwrap_or(true);
+        let active = (store.ante.busy() && live_here) || store.ante.execution_active(&id) || queued;
         if !active {
             return axum::http::StatusCode::NO_CONTENT.into_response();
         }
@@ -8147,7 +8209,7 @@ fn hydrate_aliases(store: &Store) {
 /// parallel before the mapping loop; the loop then reads every answer from
 /// [`EFFORT_CACHE`]. The order of the finished list is still fixed by the sort
 /// below, so the worker count cannot change the response.
-fn ante_sessions() -> Vec<Value> {
+fn ante_sessions(store: &Store) -> Vec<Value> {
     let Ok(entries) = std::fs::read_dir(ante_home().join("sessions")) else {
         return Vec::new();
     };
@@ -8161,7 +8223,6 @@ fn ante_sessions() -> Vec<Value> {
     // is called, and the old loop asked for it once per session (agent and saved
     // level each).
     let settings = settings();
-    let agent = reported_agent();
 
     let mut sessions: Vec<(i64, Value)> = entries
         .into_iter()
@@ -8215,6 +8276,7 @@ fn ante_sessions() -> Vec<Value> {
                 .map(str::to_string)
                 .unwrap_or_else(default_directory);
             let updated = session_updated_ms(&dir, created);
+            let agent = store.agent_for(&id);
             let info = json!({
                 "id": id,
                 "projectID": "prj_shim",
@@ -8278,15 +8340,17 @@ fn warm_efforts(dirs: &[String]) {
     });
 }
 
-/// Clears a delete tombstone even when the handler returns early.
+/// Clears delete tombstones even when the handler returns early.
 struct DeletingGuard {
     store: Store,
-    session: String,
+    sessions: Vec<String>,
 }
 
 impl Drop for DeletingGuard {
     fn drop(&mut self) {
-        self.store.end_deleting(&self.session);
+        for session in &self.sessions {
+            self.store.end_deleting(session);
+        }
     }
 }
 
@@ -8312,9 +8376,9 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
         )
             .into_response();
     }
-    let _deleting = DeletingGuard {
+    let mut _deleting = DeletingGuard {
         store: shared.clone(),
-        session: canonical.clone(),
+        sessions: vec![canonical.clone()],
     };
     // A shell, rewind or fork holds an `OpSender` and waits for an answer that
     // can take minutes. Unlinking the archive under it lets Ante write its final
@@ -8348,6 +8412,7 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
     }
     // The client's own new sessions carry the id *it* invented, while the
     // archive on disk is named after Ante's id; `SessionStart` gave us the pair.
+    // Tombstone the archive spelling too before `close_runtime` drops the alias.
     let Some(archive) = store.ante.archive_of(&id) else {
         return (
             axum::http::StatusCode::NOT_FOUND,
@@ -8355,6 +8420,16 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
         )
             .into_response();
     };
+    if archive != canonical {
+        if !shared.begin_deleting(&archive) {
+            return (
+                axum::http::StatusCode::CONFLICT,
+                Json(json!({ "message": "this session is already being deleted" })),
+            )
+                .into_response();
+        }
+        _deleting.sessions.push(archive.clone());
+    }
     let dir = ante_home().join("sessions").join(&archive);
     // Ante appends to the log while a turn runs; pulling the directory out from
     // under the live turn would leave it writing into a path that is gone.
@@ -8433,14 +8508,17 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
     log_line(&format!("session: 删除会话 {id}（存档 {archive}，即 ~/.ante/sessions/{archive}/）"));
     store.ante.clear_execution(&id);
     store.forget_deliveries(&id);
+    crate::features::pty::remove_session(&id);
+    crate::features::pty::remove_session(&archive);
     store.publish_durable("session.deleted", json!({ "sessionID": id }), &id);
     axum::http::StatusCode::NO_CONTENT.into_response()
 }
 
 async fn sessions_list(
+    State(store): State<Store>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, StatusCode> {
-    let mut sessions = run_blocking("session list", ante_sessions).await?;
+    let mut sessions = run_blocking("session list", move || ante_sessions(&store)).await?;
     // Search is a title filter, as upstream's `?search=` is.
     if let Some(search) = params
         .get("search")
@@ -8646,13 +8724,14 @@ async fn session_create(
         store.remember_dir(&id, directory);
     }
     let info_directory = directory.clone().unwrap_or_else(default_directory);
-    let info = session_info_with_dir(
+    let mut info = session_info_with_dir(
         &id,
         "Ante session",
         store.current_model(),
         &store.shown_variant(),
         &info_directory,
     );
+    info["agent"] = json!(store.agent_for(&id));
     if let Ok(mut sessions) = store.sessions.lock() {
         sessions.retain(|session| session["id"] != id.as_str());
         sessions.push(info.clone());
@@ -8949,6 +9028,7 @@ async fn session_get(
     // The caller asked for this spelling; answer with it even when the info
     // came from an in-memory row created under the other alias.
     info["id"] = json!(id);
+    info["agent"] = json!(store.agent_for(&id));
     // A staged undo lives in this process, and the client only learns about it
     // from the event that announced it — which is gone after a restart. Reporting
     // it here is what keeps `/redo` (and the "N messages will be reverted" strip)
@@ -12902,7 +12982,7 @@ mod tests {
         // SAFETY: this test owns the variable for its duration; see the lock note.
         unsafe { std::env::set_var("ANTE_HOME", &dir) };
         write_client_id(archive, client);
-        let listed = ante_sessions();
+        let listed = ante_sessions(&Store::new());
         let info = ante_session_info(client).expect("client info");
         let restored = {
             let store = Store::new();
@@ -13028,7 +13108,7 @@ mod tests {
     }
 
     #[test]
-    fn session_wait_holds_for_the_global_turn_even_for_another_session() {
+    fn session_wait_does_not_inherit_another_sessions_busy_turn() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -13036,19 +13116,15 @@ mod tests {
         runtime.block_on(async {
             let store = Store::new();
             store.ante.set_busy(true);
-            let wait_store = store.clone();
-            let wait = tokio::spawn(async move {
-                session_wait(State(wait_store), Path("ses_b".to_string()))
-                    .await
-                    .status()
-            });
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let started = std::time::Instant::now();
+            let status = session_wait(State(store), Path("ses_b".to_string()))
+                .await
+                .status();
+            assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
             assert!(
-                !wait.is_finished(),
-                "waiting on B must not return while A is still running"
+                started.elapsed() < std::time::Duration::from_secs(2),
+                "B has no runtime; A's busy flag must not hold B for 20s"
             );
-            store.ante.set_busy(false);
-            assert_eq!(wait.await.expect("wait task"), axum::http::StatusCode::NO_CONTENT);
         });
     }
 
@@ -14581,6 +14657,19 @@ mod tests {
     }
 
     #[test]
+    fn ticket_queries_are_redacted_from_logs() {
+        assert_eq!(
+            redact_uri("/api/experimental/persistent-pty/pty_1/connect?ticket=secret"),
+            "/api/experimental/persistent-pty/pty_1/connect?ticket=<redacted>"
+        );
+        assert_eq!(
+            redact_uri("/auth/connect/code-secret"),
+            "/auth/connect/<redacted>"
+        );
+        assert!(!redact_uri("/api/x?ticket=secret&keep=1").contains("secret"));
+    }
+
+    #[test]
     fn only_local_origins_may_drive_the_shim() {
         assert!(origin_is_loopback("http://localhost:42100"));
         assert!(origin_is_loopback("http://[::1]:42100"));
@@ -14751,6 +14840,31 @@ mod tests {
                 .filter(|(_, event, _)| event["type"] == json!("session.text.delta"))
                 .all(|(_, _, replayable)| !*replayable),
             "deltas are live-only"
+        );
+    }
+
+    /// A full ring of durable frames must not let the next live-only frame
+    /// evict itself: `live_frame` looks it up by id and would end the SSE stream.
+    #[test]
+    fn a_full_durable_ring_keeps_the_next_live_frame() {
+        let store = Store::new();
+        for n in 0..1024 {
+            store.publish("durable.frame", json!({ "n": n }));
+        }
+        store.publish("session.text.delta", json!({ "delta": "live" }));
+        let log = store.event_log.lock().unwrap();
+        assert_eq!(log.len(), 1024);
+        let live = log
+            .iter()
+            .find(|(_, event, _)| event["type"] == json!("session.text.delta"))
+            .expect("the live delta must survive its own ring insertion");
+        assert!(
+            store
+                .event_index
+                .lock()
+                .unwrap()
+                .contains_key(live.1["id"].as_str().unwrap()),
+            "live_frame resolves the frame through this index"
         );
     }
 
