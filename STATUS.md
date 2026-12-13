@@ -41,9 +41,8 @@
 5. **loopback 代理鉴权复验**：默认已拒绝带代理头的回环请求；本机 wrapper 显式 `ANTEX_TRUST_PROXY=1`。需在重启后通过 Cloudflare Access 再验一次远程/手机链路。
 6. **Open file UI 复验**：`fs/list`/`fs/find` 已改为 `location[directory]` + workspace 相对路径；重启后确认目录可逐级展开、搜索从项目根开始。
 7. **fs/read Range/ETag**：目前 200 全量、16 MiB 上限，不支持 Range/304；视频/大文件预览低优先级。
-8. **CI/发布**：本地实验分支后续提交未全部推送；现有 package artifact 基于 `8dfdd1a2`，不含之后的文档/undo 说明。
-9. **断联/重连没有 UI 提示**：Ante 内核的 SSE 客户端把重连写成普通 `Info`（`Connection interrupted, reconnecting in …`、`sse stream ended gracefully, reconnecting`、`sse response ended before an event ID`），Ante TUI 没有可见状态位；`~/Projects/antex` 没有处理这几条重连字符串的逻辑（只有注释里的 `reconnecting` 字样），`looks_like_retry`（`src/main.rs:1271`）只决定桥接给 opencode/Rune 的状态，治不了 Ante TUI。可选路线：① 给 Ante 提反馈；② 写 watcher 盯当前会话 `events.jsonl` 推终端/系统通知；③ 只在 antex 侧补 `reconnecting` 匹配（只让桥接客户端有提示）。尚未选路。
-10. **Rune 断联提示（已有，下次只做缺口）**：Rune 已有 `session.error.unreachable` 面板（“Can't reach this server” + 说明 + Reconnect，`apps/desktop/src/shell/view/server_unavailable.rs:35-111`）；服务器列表有健康指示灯（`apps/desktop/src/shell/view/home/servers.rs:76-134`）；`apps/desktop/src/workspace/lifecycle/reconnect.rs` 管 link/重试；Browser 会显示 “Paused while reconnecting to the server.”。手机客户端也有。**不改 Rune 客户端**；下次做的是：① 验 antex 的 `/api/info`/SSE 断开能让 Rune 及时进 unreachable；② 若触发不及时，只补 antex 的 health/SSE 事件映射；③ 若要让 Ante TUI 也有提示，补 Ante TUI/状态位或 watcher（见第 9 条）。
+8. **断联/重连没有 UI 提示**：Ante 内核的 SSE 客户端把重连写成普通 `Info`（`Connection interrupted, reconnecting in …`、`sse stream ended gracefully, reconnecting`、`sse response ended before an event ID`），Ante TUI 没有可见状态位；`~/Projects/antex` 没有处理这几条重连字符串的逻辑（只有注释里的 `reconnecting` 字样），`looks_like_retry`（`src/main.rs:1271`）只决定桥接给 opencode/Rune 的状态，治不了 Ante TUI。可选路线：① 给 Ante 提反馈；② 写 watcher 盯当前会话 `events.jsonl` 推终端/系统通知；③ 只在 antex 侧补 `reconnecting` 匹配（只让桥接客户端有提示）。尚未选路。
+9. **Rune 断联提示（已有，下次只做缺口）**：Rune 已有 `session.error.unreachable` 面板（“Can't reach this server” + 说明 + Reconnect，`apps/desktop/src/shell/view/server_unavailable.rs:35-111`）；服务器列表有健康指示灯（`apps/desktop/src/shell/view/home/servers.rs:76-134`）；`apps/desktop/src/workspace/lifecycle/reconnect.rs` 管 link/重试；Browser 会显示 “Paused while reconnecting to the server.”。手机客户端也有。**不改 Rune 客户端**；下次做的是：① 验 antex 的 `/api/info`/SSE 断开能让 Rune 及时进 unreachable；② 若触发不及时，只补 antex 的 health/SSE 事件映射；③ 若要让 Ante TUI 也有提示，补 Ante TUI/状态位或 watcher（见第 8 条）。
 
 ## 已知限制（不是待修 bug）
 
@@ -62,3 +61,4 @@
 - `fs/read` 原始字节、路径逃逸/symlink 防护、危险类型降级 + CSP/nosniff。
 - 权限模式按会话隔离；删除 tombstone；发送失败回队；SSE durable 帧保护；resumed pending 清理。
 - loopback 代理鉴权硬化；`export sanitize` 明确 501；`experimental` 未知 GET 404。
+- CI：最新 `53d506bd` 已推，package run `48995526508` success（Arch + macOS artifact，无 tag/Release）。
