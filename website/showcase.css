@@ -78,8 +78,37 @@ html[lang="zh-CN"] .showcase-line {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(12rem, 0.65fr);
   gap: clamp(1.2rem, 3vw, 2rem);
-  align-items: start;
+  align-items: stretch;
   margin-top: clamp(1.2rem, 3vw, 2rem);
+}
+
+.showcase-figure {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.showcase-figure > a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: clamp(20rem, 32vw, 30rem);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.showcase-figure img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  border: 0;
+  background: transparent;
+}
+
+.showcase-figure figcaption {
+  flex: 0 0 auto;
 }
 
 .showcase-figure-mobile img {
@@ -146,6 +175,19 @@ html[lang="zh-CN"] .showcase-line {
   .provenance-grid {
     grid-template-columns: 1fr;
     gap: 1.4rem;
+  }
+
+  .showcase-figure > a {
+    height: auto;
+    border: 0;
+    background: transparent;
+  }
+
+  .showcase-figure img {
+    height: auto;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    object-fit: contain;
   }
 
   .showcase-figure-mobile img {

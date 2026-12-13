@@ -476,21 +476,29 @@ html[lang="zh-CN"] .section-head h2 {
   display: grid;
   grid-template-columns: minmax(0, 1.8fr) minmax(13rem, 0.7fr);
   gap: clamp(1.2rem, 3vw, 2rem);
-  align-items: start;
+  align-items: stretch;
   margin-top: clamp(2rem, 4vw, 3.5rem);
 }
 
 .client-shot {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   margin: 0;
 }
 
 .client-shot img {
   width: 100%;
+  height: clamp(20rem, 32vw, 30rem);
+  flex: none;
+  object-fit: contain;
+  object-position: center;
   border: 1px solid var(--line);
   background: var(--panel);
 }
 
 .client-shot figcaption {
+  flex: 0 0 auto;
   margin-top: 0.65rem;
   color: var(--muted);
   font-family: var(--mono);
@@ -694,6 +702,11 @@ html[lang="zh-CN"] .section-head h2 {
 
   .client-gallery {
     grid-template-columns: 1fr;
+  }
+
+  .client-shot img {
+    height: auto;
+    object-fit: contain;
   }
 
   .client-shot-mobile img {
