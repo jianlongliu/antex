@@ -472,6 +472,7 @@ OpenCode Rune speaks the same v2 HTTP/SSE API. antex does not launch it: install
 
 - `Settings → Servers → Add server`: address `http://<host>:42100`, username `opencode`, password from pairing or `ANTEX_TOKEN`.
 - Keep Rune's local opencode sidecar if you want both; the shim is just another server.
+- **Arch:** the package only installs `antex`, `antex-tui`, and `opencode2`. Download Rune separately from [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) (AppImage/DEB/RPM), then add antex as a server.
 - Review, Terminal, Open file and image paste use the real `/api/vcs*`, persistent-PTY, `/api/fs/*` and `/api/model` routes. Browser is not supported.
 - No `antex-rune` launcher; local and remote use the same Add server flow. Full matrix: [`docs/rune.md`](docs/rune.md).
 
@@ -549,6 +550,7 @@ OpenCode Rune 说同一套 v2 HTTP/SSE 协议。antex 不负责启动它：自�
 
 - `Settings → Servers → Add server`：地址 `http://<host>:42100`，用户名 `opencode`，密码用配对 token 或 `ANTEX_TOKEN`。
 - 想同时用 Rune 本地 opencode 和 antex，就保留它的 sidecar；两者是并列 server。
+- **Arch：** 包只装 `antex`、`antex-tui`、`opencode2`。Rune 本体从 [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) 自己下载（AppImage/DEB/RPM），再把它加成 server。
 - Review、Terminal、Open file、图片粘贴分别走真实的 `/api/vcs*`、persistent-PTY、`/api/fs/*` 和 `/api/model`；Browser 暂不支持。
 - 没有 `antex-rune` 启动器；本机和远程都走 Add server。完整矩阵见 [`docs/rune.md`](docs/rune.md)。
 
