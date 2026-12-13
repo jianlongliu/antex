@@ -1,6 +1,6 @@
 # STATUS
 
-状态基线：2026-12-13。`cargo test --locked` 213 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 已确认可用。
+状态基线：2026-12-13。`cargo test --locked` 214 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 已确认可用。
 
 本文件是**活状态**：契约在 [`SPEC.md`](SPEC.md)，用户安装/功能在 [`README.md`](README.md)，实现细节在 [`docs/implementation.md`](docs/implementation.md)。每完成一项任务或提交，更新本文件的「待做 / 已完成 / 已知限制」，不写流水账。
 
@@ -54,6 +54,7 @@
 - PTY 多客户端：controller/takeover、`controller_changed`、`persistent-pty.added/updated/removed`、退出 2s 自动回收。
 - VCS：patch 总量 10 MB / 单文件 2 MB 上限、git 超时 kill 子进程、默认 full-file context。
 - inbox update：未 live 时先 `attach_session` 再发 `UserInput`。
+- rc2：archive tombstone 用 raw id，不再被 canonicalize 回 client 导致删除 409；PTY `removed.ptyID`/`attachmentID` 对齐 schema；inbox update 走 per-session runtime；agent 回退 `meta.json.permission_mode`；steer 保留 `staged_text`；push 落盘移出 publish gate。
 - Rune Review/VCS：`/api/vcs`、`status`、`branch`、`diff`、`base`，git working/branch diff。
 - Rune Terminal：session PTY list/create、get/update/snapshot/delete、connect-token、WebSocket attach；`/read`、`shutdown`、`handoff`（null）、OSC 0/2 标题已接；回放默认 2 MiB，可用 `ANTEX_PTY_REPLAY_BYTES` 调到 64 MiB。
 - Open file：`fs/list`/`fs/find` 跟随 `location[directory]`，返回 workspace 相对路径；`fs/find` 加 slot/claim/8s 超时，UI 已确认目录展开/搜索可用。

@@ -153,7 +153,7 @@ fn publish_removed(session_id: &str, terminal_id: &str) {
     if let Some(store) = event_store() {
         store.publish_durable(
             "persistent-pty.removed",
-            json!({ "sessionID": session_id, "terminalID": terminal_id }),
+            json!({ "sessionID": session_id, "ptyID": terminal_id }),
             session_id,
         );
     }
@@ -293,7 +293,7 @@ struct UpdateInput {
     /// Absent means “leave the title alone”; `null` clears the user title.
     #[serde(default, deserialize_with = "present")]
     title: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, rename = "attachmentID", alias = "attachment_id")]
     attachment_id: Option<String>,
 }
 

@@ -2370,7 +2370,7 @@ impl Store {
         let canonical = self.canonical_session(session);
         self.deleting
             .lock()
-            .map(|deleting| deleting.contains(&canonical))
+            .map(|deleting| deleting.contains(&canonical) || deleting.contains(session))
             .unwrap_or(true)
     }
 
@@ -2382,10 +2382,21 @@ impl Store {
             .unwrap_or(false)
     }
 
+    /// Tombstone the archive spelling without canonicalizing it back to the
+    /// client id. `close_runtime` removes the alias; the raw entry covers the
+    /// window before that.
+    fn begin_deleting_raw(&self, session: &str) -> bool {
+        self.deleting
+            .lock()
+            .map(|mut deleting| deleting.insert(session.to_string()))
+            .unwrap_or(false)
+    }
+
     fn end_deleting(&self, session: &str) {
         let canonical = self.canonical_session(session);
         if let Ok(mut deleting) = self.deleting.lock() {
             deleting.remove(&canonical);
+            deleting.remove(session);
         }
     }
 
@@ -3345,9 +3356,11 @@ impl Store {
             }
         }
         let _ = self.events.send(event.clone());
+        drop(_publish);
         // Push notifications read the same event stream the clients do, so a
         // turn end or a permission is never missed just because no phone is
-        // holding an SSE connection.
+        // holding an SSE connection. Keep this outside the publish gate: a slow
+        // push disk write must not stall PTY/SSE publishers.
         push::observe(self, &event);
     }
 
@@ -3383,6 +3396,13 @@ impl Store {
             .lock()
             .ok()
             .and_then(|agents| agents.get(&canonical).cloned())
+            .or_else(|| {
+                let archive = self.ante.archive_of(&canonical)?;
+                session_meta(&archive)?
+                    .get("permission_mode")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
             .unwrap_or_else(|| reported_agent().to_string())
     }
 
@@ -4786,13 +4806,7 @@ fn current_permission_mode(store: &Store, session: &str) -> PermissionMode {
         _ => {}
     }
     let key = store.canonical_session(session);
-    let agent = store
-        .ante
-        .agents
-        .lock()
-        .ok()
-        .and_then(|agents| agents.get(&key).cloned())
-        .unwrap_or_else(|| reported_agent().to_string());
+    let agent = store.agent_for(&key);
     permission_mode_for(&agent)
 }
 
@@ -8421,7 +8435,7 @@ async fn session_delete(State(store): State<Store>, Path(id): Path<String>) -> R
             .into_response();
     };
     if archive != canonical {
-        if !shared.begin_deleting(&archive) {
+        if !shared.begin_deleting_raw(&archive) {
             return (
                 axum::http::StatusCode::CONFLICT,
                 Json(json!({ "message": "this session is already being deleted" })),
@@ -10165,7 +10179,13 @@ async fn session_inbox_update(
     Path((id, inbox_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> axum::http::StatusCode {
-    let store = store.session_store(&id);
+    let store = match store.try_runtime_for(&id) {
+        Ok(store) => store,
+        Err(message) => {
+            log_line(&format!("inbox: 无法为 {id} 启动 runtime：{message}"));
+            return axum::http::StatusCode::TOO_MANY_REQUESTS;
+        }
+    };
     let id = store.canonical_session(&id);
     let delivery = body.get("delivery").and_then(|v| v.as_str()).unwrap_or("queue").to_string();
     let Some(item) = store.inbox(&id).into_iter().find(|item| item["id"] == inbox_id.as_str()) else {
@@ -10189,7 +10209,10 @@ async fn session_inbox_update(
     // The text Ante gets is the staged one — the user's own plus the mentions for
     // any pasted images — while the payload keeps what the client displays.
     let display = item["payload"]["text"].as_str().unwrap_or("").to_string();
-    let text = store.sent_text(&inbox_id).unwrap_or(display);
+    let text = store
+        .sent_text(&inbox_id)
+        .or_else(|| item["payload"]["staged_text"].as_str().map(str::to_string))
+        .unwrap_or(display);
     // It stops being *queued* but is not delivered either: it stays held, now
     // labelled `steer`, and the pump clears it when Ante reports the input. The
     // client keeps drawing it as pending in the meantime — which is the truth
@@ -15198,6 +15221,21 @@ mod tests {
         assert!(store.try_runtime_for("ses_a").is_err());
         store.end_deleting("ses_a");
         assert!(!store.is_deleting("ses_a"));
+    }
+
+    #[test]
+    fn archive_tombstone_is_not_canonicalized_back_to_the_client() {
+        let store = Store::new();
+        store.remember_runtime_alias("ses_client", "ses_archive");
+        assert!(store.begin_deleting("ses_client"));
+        assert!(
+            store.begin_deleting_raw("ses_archive"),
+            "the raw archive tombstone must not collide with the client one"
+        );
+        assert!(store.is_deleting("ses_archive"));
+        store.end_deleting("ses_archive");
+        assert!(!store.is_deleting("ses_client"));
+        assert!(!store.is_deleting("ses_archive"));
     }
 
     #[test]
