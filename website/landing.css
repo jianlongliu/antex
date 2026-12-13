@@ -303,7 +303,7 @@ html[lang="zh-CN"] .section-head h2 {
   object-fit: cover;
   object-position: center;
   border: 1px solid var(--line);
-  background: var(--panel);
+  background: transparent;
 }
 
 .product-shot figcaption {
@@ -494,7 +494,7 @@ html[lang="zh-CN"] .section-head h2 {
   object-fit: contain;
   object-position: center;
   border: 1px solid var(--line);
-  background: var(--panel);
+  background: transparent;
 }
 
 .client-shot figcaption {
