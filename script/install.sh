@@ -85,11 +85,8 @@ case "$installer" in
         need tar
         install -d "$HOME/.local/bin"
         tar -xzf "$tmp/$asset" -C "$tmp"
-        # Install the two binaries explicitly: `bin/*` would dereference the
-        # opencode2 symlink into a full-size copy.
         install -m 755 "$tmp/antex-$ver-macos-arm64/bin/antex" \
             "$tmp/antex-$ver-macos-arm64/bin/antex-tui" "$HOME/.local/bin/"
-        ln -sfn antex-tui "$HOME/.local/bin/opencode2"
         xattr -c "$HOME/.local/bin/antex" 2>/dev/null || true
         # Folder-access grants (Documents/Desktop/Downloads) are keyed to the
         # code signature. CI builds are ad-hoc signed, so every upgrade counts

@@ -141,7 +141,6 @@ jobs:
           cp target/release/antex "$root/bin/antex"
           client=$(ls vendor/opencode/packages/cli/dist/cli-darwin-*/bin/opencode)
           cp "$client" "$root/bin/antex-tui"
-          ln -s antex-tui "$root/bin/opencode2"
           cp README.md "$root/"
           tar -C dist -czf "dist/antex-$ver-macos-arm64.tar.gz" "antex-$ver-macos-arm64"
           ls -l dist/*.tar.gz

@@ -7,9 +7,8 @@
 #   git tag v2026.10.01.2                     # tag 得先在本地存在
 #   ANTEX_SRC=git+file:///path/to/antex makepkg -f
 #
-# 装完之后 antex 认哪个客户端：源码里写死 `$HOME/.local/bin/antex-tui`，再退到 PATH 上的
-# `opencode2` / `opencode`（src/main.rs 的 resolve client）。所以这里除了装 antex-tui，
-# 还放一个 opencode2 软链让它能从 PATH 找到。
+# 装完之后 antex 认哪个客户端：源码里写死 `$HOME/.local/bin/antex-tui`；若存在上游
+# `opencode` 二进制，才走它的回退路径。
 pkgname=antex
 pkgver=2026.12.13
 pkgrel=1
@@ -57,7 +56,6 @@ package() {
   install -Dm755 \
     vendor/opencode/packages/cli/dist/cli-linux-x64/bin/opencode \
     "$pkgdir/usr/bin/antex-tui"
-  ln -s antex-tui "$pkgdir/usr/bin/opencode2"
   # User-level unit for the phone/web endpoint. Not enabled by the package;
   # `systemctl --user enable --now antex.service` turns it on.
   install -Dm644 packaging/antex.service \

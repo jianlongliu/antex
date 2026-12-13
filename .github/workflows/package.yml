@@ -97,7 +97,6 @@ jobs:
           cp target/release/antex "dist/$name/bin/antex"
           client=$(ls vendor/opencode/packages/cli/dist/cli-darwin-*/bin/opencode)
           cp "$client" "dist/$name/bin/antex-tui"
-          ln -s antex-tui "dist/$name/bin/opencode2"
           cp README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -l dist/*.tar.gz

@@ -11,7 +11,7 @@ OpenCode (Rune) 是 anomalyco 的 Rust 桌面客户端，直接说 opencode v2 �
 
 ## Arch
 
-Arch 包只装 `antex`、`antex-tui`、`opencode2`，不带 Rune 本体；Rune 从 [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) 自己下载 AppImage/DEB/RPM（仓库见 [anomalyco/opencode-rune](https://github.com/anomalyco/opencode-rune)），再用 Add server 连 antex。
+Arch 包只装 `antex`、`antex-tui`，不带 Rune 本体；Rune 从 [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) 自己下载 AppImage/DEB/RPM（仓库见 [anomalyco/opencode-rune](https://github.com/anomalyco/opencode-rune)），再用 Add server 连 antex。
 
 ## Windows（远程）
 

@@ -320,7 +320,7 @@ Download the package from [Releases](https://github.com/jianlongliu/antex/releas
 pkexec pacman -U antex-<version>-1-x86_64.pkg.tar.zst
 ```
 
-This installs `antex`, `antex-tui` and `opencode2` into `/usr/bin`.
+This installs `antex` and `antex-tui` into `/usr/bin`.
 
 ### macOS (Apple Silicon)
 
@@ -328,7 +328,6 @@ This installs `antex`, `antex-tui` and `opencode2` into `/usr/bin`.
 curl -LO https://github.com/jianlongliu/antex/releases/download/v<version>/antex-<version>-macos-arm64.tar.gz
 tar -xzf antex-<version>-macos-arm64.tar.gz
 install -m 755 antex-<version>-macos-arm64/bin/antex antex-<version>-macos-arm64/bin/antex-tui ~/.local/bin/
-ln -sfn antex-tui ~/.local/bin/opencode2
 xattr -c ~/.local/bin/antex          # macOS may SIGKILL a copied binary otherwise
 ```
 
@@ -366,7 +365,7 @@ curl -fsSL https://raw.githubusercontent.com/jianlongliu/antex/master/script/ins
 pkexec pacman -U antex-<版本>-1-x86_64.pkg.tar.zst
 ```
 
-包装到 `/usr/bin`，含 `antex`、`antex-tui`、`opencode2` 三个文件。
+包装到 `/usr/bin`，含 `antex`、`antex-tui` 两个文件。
 
 ### macOS（Apple Silicon）
 
@@ -374,7 +373,6 @@ pkexec pacman -U antex-<版本>-1-x86_64.pkg.tar.zst
 curl -LO https://github.com/jianlongliu/antex/releases/download/v<版本>/antex-<版本>-macos-arm64.tar.gz
 tar -xzf antex-<版本>-macos-arm64.tar.gz
 install -m 755 antex-<版本>-macos-arm64/bin/antex antex-<版本>-macos-arm64/bin/antex-tui ~/.local/bin/
-ln -sfn antex-tui ~/.local/bin/opencode2
 xattr -c ~/.local/bin/antex          # 不清理的话 macOS 可能直接 SIGKILL 掉拷贝过的二进制
 ```
 
@@ -420,7 +418,7 @@ antex-tui --server http://127.0.0.1:41999     # terminal B: the client
 | `antex -v` / `--version` | Print shim, backend and client versions |
 | `antex -h` / `--help` | Usage |
 | `ANTE_BIN` | Path to the `ante` binary (default: `$PATH`, then `~/.ante/bin/ante`) |
-| `ANTEX_CLIENT` | Client to run (default: `~/.local/bin/antex-tui`, then `opencode2` → `opencode`) |
+| `ANTEX_CLIENT` | Client to run (default: `~/.local/bin/antex-tui`; an upstream `opencode` is only a fallback) |
 
 - **One persistent server, not one per TUI.** The systemd user service owns the live session; the TUI and phone attach to it. An explicit `antex PORT` still starts an independent temporary shim, with the old auto-increment-if-busy behaviour.
 - **Logs.** The TUI wrapper writes `/tmp/antex.log` (`$TMPDIR/antex.log` on macOS) because stdout would scribble over the TUI. `serve` mode logs to stdout.
@@ -474,7 +472,7 @@ OpenCode Rune speaks the same v2 HTTP/SSE API. antex does not launch it: install
 
 - `Settings → Servers → Add server`: address `http://<host>:42100`, username `opencode`, password from pairing or `ANTEX_TOKEN`.
 - Keep Rune's local opencode sidecar if you want both; the shim is just another server.
-- **Arch:** the package only installs `antex`, `antex-tui`, and `opencode2`. Download Rune separately from [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) (AppImage/DEB/RPM), then add antex as a server.
+- **Arch:** the package only installs `antex` and `antex-tui`. Download Rune separately from [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) (AppImage/DEB/RPM), then add antex as a server.
 - Review, Terminal, Open file and image paste use the real `/api/vcs*`, persistent-PTY, `/api/fs/*` and `/api/model` routes. Browser is not supported.
 - No `antex-rune` launcher; local and remote use the same Add server flow. Full matrix: [`docs/rune.md`](docs/rune.md).
 
@@ -504,7 +502,7 @@ antex-tui --server http://127.0.0.1:41999     # 终端 B：客户端
 | `antex -v` / `--version` | 打印垫片、后端、客户端三方版本 |
 | `antex -h` / `--help` | 用法 |
 | `ANTE_BIN` | 指定 `ante` 可执行文件（默认 `$PATH`，再退到 `~/.ante/bin/ante`） |
-| `ANTEX_CLIENT` | 指定客户端（默认 `~/.local/bin/antex-tui`，再退到 `opencode2` → `opencode`） |
+| `ANTEX_CLIENT` | 指定客户端（默认 `~/.local/bin/antex-tui`；上游 `opencode` 只是回退） |
 
 - **一个常驻 server，不是每个 TUI 一个。** systemd user service 持有 live 会话，TUI 和手机都 attach；显式 `antex PORT` 仍会起独立临时 shim（端口被占时仍自动顺延）。
 - **日志。** TUI wrapper 写 `/tmp/antex.log`（macOS 是 `$TMPDIR/antex.log`），写 stdout 会糊在 TUI 上；`serve` 模式仍打在 stdout。
@@ -554,7 +552,7 @@ OpenCode Rune 说同一套 v2 HTTP/SSE 协议。antex 不负责启动它：自�
 
 - `Settings → Servers → Add server`：地址 `http://<host>:42100`，用户名 `opencode`，密码用配对 token 或 `ANTEX_TOKEN`。
 - 想同时用 Rune 本地 opencode 和 antex，就保留它的 sidecar；两者是并列 server。
-- **Arch：** 包只装 `antex`、`antex-tui`、`opencode2`。Rune 本体从 [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) 自己下载（AppImage/DEB/RPM），再把它加成 server。
+- **Arch：** 包只装 `antex`、`antex-tui`。Rune 本体从 [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) 自己下载（AppImage/DEB/RPM），再把它加成 server。
 - Review、Terminal、Open file、图片粘贴分别走真实的 `/api/vcs*`、persistent-PTY、`/api/fs/*` 和 `/api/model`；Browser 暂不支持。
 - 没有 `antex-rune` 启动器；本机和远程都走 Add server。完整矩阵见 [`docs/rune.md`](docs/rune.md)。
 
@@ -570,7 +568,6 @@ pkexec pacman -U antex-<new-version>-1-x86_64.pkg.tar.zst
 curl -LO https://github.com/jianlongliu/antex/releases/download/v<new-version>/antex-<new-version>-macos-arm64.tar.gz
 tar -xzf antex-<new-version>-macos-arm64.tar.gz
 install -m 755 antex-<new-version>-macos-arm64/bin/antex antex-<new-version>-macos-arm64/bin/antex-tui ~/.local/bin/
-ln -sfn antex-tui ~/.local/bin/opencode2
 xattr -c ~/.local/bin/antex
 ```
 
@@ -602,7 +599,6 @@ pkexec pacman -U antex-<新版本>-1-x86_64.pkg.tar.zst
 curl -LO https://github.com/jianlongliu/antex/releases/download/v<新版本>/antex-<新版本>-macos-arm64.tar.gz
 tar -xzf antex-<新版本>-macos-arm64.tar.gz
 install -m 755 antex-<新版本>-macos-arm64/bin/antex antex-<新版本>-macos-arm64/bin/antex-tui ~/.local/bin/
-ln -sfn antex-tui ~/.local/bin/opencode2
 xattr -c ~/.local/bin/antex
 ```
 
@@ -631,7 +627,7 @@ xattr -c ~/.local/bin/antex
 pkexec pacman -Rns antex
 
 # macOS
-rm -f ~/.local/bin/{antex,antex-tui,opencode2}
+rm -f ~/.local/bin/{antex,antex-tui}
 ```
 
 Remove the log and any leftover state if you want a clean slate:
@@ -651,7 +647,7 @@ Delete those only if you mean to remove Ante itself.
 pkexec pacman -Rns antex
 
 # macOS
-rm -f ~/.local/bin/{antex,antex-tui,opencode2}
+rm -f ~/.local/bin/{antex,antex-tui}
 ```
 
 想清干净就顺手删掉日志：
