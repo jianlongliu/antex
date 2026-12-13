@@ -3707,6 +3707,65 @@ fn log_line(line: &str) {
     }
 }
 
+fn header_hint(headers: &HeaderMap, name: &str) -> String {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(160)
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+}
+
+/// Diagnostic only: which client shape reached the shim. Never includes
+/// Authorization, cookies or pairing tokens. Enable with `ANTEX_LOG_CLIENT=1`.
+fn client_hint(headers: &HeaderMap) -> String {
+    let via = ["cf-connecting-ip", "x-forwarded-for", "x-real-ip"]
+        .iter()
+        .find_map(|name| {
+            headers
+                .get(*name)
+                .and_then(|value| value.to_str().ok())
+                .map(|value| value.chars().filter(|ch| !ch.is_control()).take(80).collect::<String>())
+        })
+        .unwrap_or_default();
+    format!(
+        "ua=\"{}\" client=\"{}\" caps=\"{}\" via=\"{}\"",
+        header_hint(headers, "user-agent"),
+        header_hint(headers, "x-opencode-client"),
+        header_hint(headers, "x-opencode-capabilities"),
+        via
+    )
+}
+
+fn client_logging() -> bool {
+    std::env::var("ANTEX_LOG_CLIENT")
+        .ok()
+        .is_some_and(|value| matches!(value.trim(), "1" | "true" | "yes" | "on"))
+}
+
+fn value_hint(value: &Value, max: usize) -> String {
+    value
+        .to_string()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(max)
+        .collect()
+}
+
+fn client_route(method: &Method, path: &str) -> bool {
+    (method == Method::GET && path == "/api/event")
+        || (method == Method::POST
+            && (path == "/api/session"
+                || path.ends_with("/prompt")
+                || path.ends_with("/inbox")
+                || path.ends_with("/shell")))
+}
+
 async fn log_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     // A pairing code is a single-use bearer credential; it must not land in
     // `/tmp/antex.log` either.
@@ -3715,6 +3774,14 @@ async fn log_request(req: axum::extract::Request, next: axum::middleware::Next) 
     } else {
         req.uri().to_string()
     };
+    if client_logging() && client_route(req.method(), req.uri().path()) {
+        log_line(&format!(
+            "client: {} {} {}",
+            req.method(),
+            path,
+            client_hint(req.headers())
+        ));
+    }
     log_line(&format!("{} {}", req.method(), path));
     next.run(req).await
 }
@@ -8460,6 +8527,17 @@ async fn session_create(
         .and_then(|value| value.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| uid("ses"));
+    // OpenCode v2 has no device field; its only client-supplied identity hook is
+    // the opaque `metadata`. Log it (and the UA from `log_request`) only when the
+    // diagnostic switch is on, so we can see what the phone actually sends.
+    if client_logging()
+        && let Some(metadata) = body.as_ref().and_then(|Json(value)| value.get("metadata"))
+    {
+        log_line(&format!(
+            "client: POST /api/session metadata={}",
+            value_hint(metadata, 400)
+        ));
+    }
     // The mobile client retries a create whose answer was lost with the same
     // id. Answering from the existing row keeps the list single and avoids a
     // second `session.created`.
@@ -14485,6 +14563,23 @@ mod tests {
     }
 
     /// A browser on a public site must not be able to drive a loopback shim.
+    #[test]
+    fn client_hint_reports_identity_without_credentials() {
+        let mut headers = HeaderMap::new();
+        headers.insert("user-agent", "opencode-android/1.2".parse().unwrap());
+        headers.insert("x-opencode-client", "android".parse().unwrap());
+        headers.insert("authorization", "Bearer secret-token".parse().unwrap());
+        headers.insert("x-forwarded-for", "203.0.113.5".parse().unwrap());
+        let hint = client_hint(&headers);
+        assert!(hint.contains("opencode-android/1.2"));
+        assert!(hint.contains("android"));
+        assert!(hint.contains("203.0.113.5"));
+        assert!(!hint.contains("secret-token"));
+        assert!(client_route(&Method::POST, "/api/session"));
+        assert!(client_route(&Method::GET, "/api/event"));
+        assert!(!client_route(&Method::GET, "/api/info"));
+    }
+
     #[test]
     fn only_local_origins_may_drive_the_shim() {
         assert!(origin_is_loopback("http://localhost:42100"));

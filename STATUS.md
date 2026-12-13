@@ -1,6 +1,6 @@
 # STATUS
 
-状态基线：2026-12-12。`cargo test --locked` 208 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 已确认可用。
+状态基线：2026-12-12。`cargo test --locked` 209 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 已确认可用。
 
 本文件是**活状态**：契约在 [`SPEC.md`](SPEC.md)，用户安装/功能在 [`README.md`](README.md)，实现细节在 [`docs/implementation.md`](docs/implementation.md)。每完成一项任务或提交，更新本文件的「待做 / 已完成 / 已知限制」，不写流水账。
 
@@ -54,6 +54,7 @@
 - Open file：`fs/list`/`fs/find` 跟随 `location[directory]`，返回 workspace 相对路径；`fs/find` 加 slot/claim/8s 超时，UI 已确认目录展开/搜索可用。
 - `fs/read` 原始字节、路径逃逸/symlink 防护、危险类型降级 + CSP/nosniff；支持 `Range`（206/416）和 `If-None-Match`（304）+ ETag。
 - 断联提示：各客户端已有；`script/watch-reconnect.py` 是可选的 `events.jsonl` 日志 watcher，不列为缺口。
+- 诊断：`ANTEX_LOG_CLIENT=1` 记录 UA / `x-opencode-client` / capabilities / 代理来源 IP 和 session `metadata`；不记录 Authorization/token。
 - 权限模式按会话隔离；删除 tombstone；发送失败回队；SSE durable 帧保护；resumed pending 清理。
 - pending 状态机：`ack_text` 标记 `sent` 并保留，step 边界 delivered 后移除；TurnEnd 未读的 `sent` 回 queue；重启丢弃 `sent`（Ante 已拥有，避免重复）。`/inbox` 只暴露 `queue|steer`，`sent` 保持内部。
 - loopback 代理鉴权硬化；`export sanitize` 明确 501；未知 GET 全量 404，`/api/config/shell` 显式 `[]`。
