@@ -1100,6 +1100,18 @@ fn variant_of(model: &Value) -> Option<String> {
         .filter(|variant| effort_for_variant(Some(variant)).is_some())
 }
 
+fn model_capabilities(model: &Value) -> Value {
+    let vision = model
+        .get("support_vision")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    json!({
+        "tools": true,
+        "input": if vision { json!(["text", "image"]) } else { json!(["text"]) },
+        "output": ["text"],
+    })
+}
+
 async fn catalog_models() -> Vec<Value> {
     let (active_provider, active_model) = active_model();
     let mut providers: Vec<(String, Value)> = integrations::connected_providers()
@@ -1127,7 +1139,7 @@ async fn catalog_models() -> Vec<Value> {
                 "providerID": provider,
                 "preferred": provider == active_provider && id == active_model,
                 "name": name,
-                "capabilities": {},
+                "capabilities": model_capabilities(model),
                 "variants": model_ladder(model),
                 "time": { "created": now_ms() },
                 "cost": [],
@@ -7682,7 +7694,7 @@ async fn models(Query(params): Query<HashMap<String, String>>) -> Json<Value> {
         list.push(json!({
             "id": model, "modelID": model, "providerID": provider,
             "name": model.clone(),
-            "capabilities": {},
+            "capabilities": model_capabilities(&Value::Null),
             "variants": EFFORT_LADDER.iter().map(|level| json!({ "id": level })).collect::<Vec<_>>(),
             "time": { "created": now_ms() },
             "cost": [],
@@ -14681,6 +14693,16 @@ mod tests {
         assert_eq!(answer.0["data"]["status"], json!("active"));
         assert!(answer.0["data"]["modelID"].is_string());
         assert!(answer.0["data"]["variants"].is_array());
+    }
+
+    #[test]
+    fn model_capabilities_follow_support_vision() {
+        let vision = model_capabilities(&json!({ "support_vision": true }));
+        assert_eq!(vision["input"], json!(["text", "image"]));
+        assert_eq!(vision["tools"], json!(true));
+        assert_eq!(vision["output"], json!(["text"]));
+        let text = model_capabilities(&json!({ "support_vision": false }));
+        assert_eq!(text["input"], json!(["text"]));
     }
 
     #[test]
