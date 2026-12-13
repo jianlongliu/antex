@@ -50,8 +50,9 @@ The wire protocol is opencode v2 HTTP/SSE with additive antex extensions.
   `permissions`; `worktree`, `artifacts`, `media`, `jobs`, `automations` are false.
 - Session/message/prompt/inbox/approval/form routes follow the opencode v2 shapes. `location`
   envelopes are preserved.
-- `GET /api/fs/read/*` returns raw bytes (never JSON), caps at 16 MiB, rejects `..`, absolute paths
-  and symlink escapes, and serves HTML/SVG/JS as inert `text/plain` with `nosniff`/CSP.
+- `GET /api/fs/read/*` returns raw bytes (never JSON), caps full reads at 16 MiB, rejects `..`,
+  absolute paths and symlink escapes, serves HTML/SVG/JS as inert `text/plain` with
+  `nosniff`/CSP, and supports single-range `Range` (206/416) plus `ETag`/`If-None-Match` (304).
 - `fs/list` and `fs/find` accept `location[directory]` plus an optional relative `path`; when a
   location is present, returned paths are relative to that workspace root.
 - `GET /api/vcs*` reads real git data (working/branch/committed diff, status, branches, base).
@@ -84,8 +85,9 @@ The wire protocol is opencode v2 HTTP/SSE with additive antex extensions.
 - **worktree / artifacts / media / jobs / automations**: capabilities false until implemented.
 - **Ante TUI reconnect UI**: Ante's SSE reconnect is a plain `Info` event with no visible TUI state;
   tracked in `STATUS.md`, not fixable in antex without an upstream change or watcher.
-- **Terminal replay >2 MiB**: output replay is capped at 2 MiB and restores from snapshot
-  checkpoint; handoff is null (no migration), shutdown closes all PTYs.
+- **Terminal replay**: defaults to 2 MiB and is configurable with `ANTEX_PTY_REPLAY_BYTES` up
+  to 64 MiB; older clients restore from the snapshot checkpoint. Handoff is null (no migration);
+  shutdown closes all PTYs.
 
 ## 7. Change process
 

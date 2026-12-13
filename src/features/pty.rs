@@ -13,8 +13,9 @@
 //! delete per terminal, single-use connect tickets, the attach WebSocket
 //! (`attached`, `replay_complete`, raw output, `resized`, `exited`), the
 //! session-level `/read`, `shutdown` and `handoff` (null: no migration), and
-//! shell titles from OSC 0/2. Output replay is capped at 2 MiB; older clients
-//! restore from the snapshot checkpoint.
+//! shell titles from OSC 0/2. Output replay defaults to 2 MiB (raise with
+//! `ANTEX_PTY_REPLAY_BYTES`, max 64 MiB); older clients restore from the
+//! snapshot checkpoint.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -57,7 +58,17 @@ const DEFAULT_ROWS: u16 = 24;
 const TICKET_TTL: Duration = Duration::from_secs(60);
 /// Replay history kept per terminal. Once output is dropped, `output.head`
 /// moves forward and clients restore from the snapshot checkpoint instead.
-const MAX_OUTPUT_BYTES: usize = 2 << 20;
+/// Default 2 MiB; `ANTEX_PTY_REPLAY_BYTES` can raise it to 64 MiB.
+fn replay_limit() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("ANTEX_PTY_REPLAY_BYTES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .map(|value| value.clamp(64 << 10, 64 << 20))
+            .unwrap_or(2 << 20)
+    })
+}
 const BROADCAST_CAPACITY: usize = 256;
 
 pub fn routes(router: Router<Store>) -> Router<Store> {
@@ -929,8 +940,8 @@ fn pump(pty: Arc<Pty>, mut reader: Box<dyn Read + Send>, mut child: Box<dyn Chil
                 scan_title(&mut state, &buffer[..n]);
                 state.output.extend_from_slice(&buffer[..n]);
                 state.tail += n as u64;
-                if state.output.len() > MAX_OUTPUT_BYTES {
-                    let drop = state.output.len() - MAX_OUTPUT_BYTES;
+                if state.output.len() > replay_limit() {
+                    let drop = state.output.len() - replay_limit();
                     state.output.drain(..drop);
                     state.head += drop as u64;
                 }
