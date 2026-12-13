@@ -41,7 +41,7 @@
 ## 已知限制（不是待修 bug）
 
 - Browser：见上，暂不做。
-- **Ante 内核自带 TUI 原生仍无断联/重连提示**；已提供 `script/watch-reconnect.py` 盯 `events.jsonl` 做终端/系统通知。**OpenTUI 已有** `Reconnecting` 全屏层（1s/5s 后出现，attempt≥3 显示 disconnected）与连接状态指示；Rune 客户端和手机客户端也已有面板/健康灯/重连提示。
+- **断联提示各客户端都有**：Ante 自带 TUI、OpenTUI、Rune、手机均已有自己的断连/重连 UI；`script/watch-reconnect.py` 只是可选的日志 watcher，不是缺口。
 - TUI 仍摘除 `/diff`、`/terminal` 等入口；Rune 走真实 VCS/PTY。
 - `worktree` / `artifacts` / `media` / `jobs` / `automations` 仍 `capabilities=false`。
 - 未知 GET 现在回 404；只有显式空读路由会返回空列表，不要拿未知路径探测能力。
@@ -53,7 +53,7 @@
 - Rune Terminal：session PTY list/create、get/update/snapshot/delete、connect-token、WebSocket attach；`/read`、`shutdown`、`handoff`（null）、OSC 0/2 标题已接；回放默认 2 MiB，可用 `ANTEX_PTY_REPLAY_BYTES` 调到 64 MiB。
 - Open file：`fs/list`/`fs/find` 跟随 `location[directory]`，返回 workspace 相对路径；`fs/find` 加 slot/claim/8s 超时，UI 已确认目录展开/搜索可用。
 - `fs/read` 原始字节、路径逃逸/symlink 防护、危险类型降级 + CSP/nosniff；支持 `Range`（206/416）和 `If-None-Match`（304）+ ETag。
-- 断联提示：`script/watch-reconnect.py` 盯 `events.jsonl`，重连/恢复打印 + macOS/Linux 通知；只补 Ante 内核自带 TUI。OpenTUI 已有 `Reconnecting` 全屏层，Rune/手机也有。
+- 断联提示：各客户端已有；`script/watch-reconnect.py` 是可选的 `events.jsonl` 日志 watcher，不列为缺口。
 - 权限模式按会话隔离；删除 tombstone；发送失败回队；SSE durable 帧保护；resumed pending 清理。
 - pending 状态机：`ack_text` 标记 `sent` 并保留，step 边界 delivered 后移除；TurnEnd 未读的 `sent` 回 queue；重启丢弃 `sent`（Ante 已拥有，避免重复）。`/inbox` 只暴露 `queue|steer`，`sent` 保持内部。
 - loopback 代理鉴权硬化；`export sanitize` 明确 501；未知 GET 全量 404，`/api/config/shell` 显式 `[]`。
