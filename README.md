@@ -18,7 +18,7 @@ Interface, theme and keybindings come from OpenTUI; the phone runs the official 
 
 ![antex home screen](docs/home.png)
 
-<sub>Verified 2026-12-08 · opencode 2.4.3 · Ante 0.4.3 · Rust 1.99.1</sub>
+<sub>Screenshot 2026-12-11 · opencode 2.4.3 · Ante 0.4.2 · Rust 1.99.1</sub>
 
 </div>
 
