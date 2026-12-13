@@ -2831,6 +2831,17 @@ impl Store {
             .unwrap_or_default()
     }
 
+    /// The client-visible inbox. `sent` is an internal state: Ante already
+    /// echoed the prompt and owns it in the transcript, while the wire schema
+    /// only knows `queue` / `steer`. Exposing `sent` makes strict clients drop
+    /// the whole item (Rune's `Delivery::parse` returns None).
+    fn inbox(&self, session: &str) -> Vec<Value> {
+        self.queued(session)
+            .into_iter()
+            .filter(|item| item["delivery"] != "sent")
+            .collect()
+    }
+
     fn delivery(&self, session: &str, inbox_id: &str) -> Option<Value> {
         let canonical = self.canonical_session(session);
         let mut keys = vec![format!("{canonical}\0{inbox_id}")];
@@ -9986,7 +9997,7 @@ fn requeue_unread_steers(store: &Store, session: &str, acked: Vec<String>) -> us
 /// `GET /api/session/{id}/inbox` — what the client queued and we are holding.
 async fn session_inbox(State(store): State<Store>, Path(id): Path<String>) -> Json<Value> {
     let id = store.canonical_session(&id);
-    Json(json!({ "data": store.queued(&id) }))
+    Json(json!({ "data": store.inbox(&id) }))
 }
 
 /// `PATCH /api/session/{id}/inbox/{inbox_id}` — steer a queued prompt into the
@@ -9999,7 +10010,7 @@ async fn session_inbox_update(
     let store = store.session_store(&id);
     let id = store.canonical_session(&id);
     let delivery = body.get("delivery").and_then(|v| v.as_str()).unwrap_or("queue").to_string();
-    let Some(item) = store.queued(&id).into_iter().find(|item| item["id"] == inbox_id.as_str()) else {
+    let Some(item) = store.inbox(&id).into_iter().find(|item| item["id"] == inbox_id.as_str()) else {
         // Already handed over: the real server answers 409 for that.
         return axum::http::StatusCode::CONFLICT;
     };
@@ -10069,7 +10080,7 @@ async fn session_inbox_cancel(
     if store
         .queued(&id)
         .iter()
-        .any(|item| item["id"] == inbox_id.as_str() && item["delivery"] == "steer")
+        .any(|item| item["id"] == inbox_id.as_str() && matches!(item["delivery"].as_str(), Some("steer" | "sent")))
     {
         log_line(&format!("ante: {inbox_id} 已经交给 Ante，删不掉了"));
         return axum::http::StatusCode::CONFLICT;
@@ -14710,6 +14721,25 @@ mod tests {
             store.forget_pending("ses_a", &id);
         }
         assert!(store.queued("ses_a").is_empty());
+    }
+
+    #[test]
+    fn sent_prompts_are_hidden_from_the_client_inbox() {
+        let store = Store::new();
+        store.pending.lock().unwrap().insert(
+            "ses_a".to_string(),
+            vec![
+                json!({ "id": "msg_queue", "delivery": "queue", "payload": { "text": "q" } }),
+                json!({ "id": "msg_steer", "delivery": "steer", "payload": { "text": "s" } }),
+                json!({ "id": "msg_sent", "delivery": "sent", "payload": { "text": "x" } }),
+            ],
+        );
+        let visible: Vec<_> = store
+            .inbox("ses_a")
+            .into_iter()
+            .map(|item| item["id"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(visible, vec!["msg_queue".to_string(), "msg_steer".to_string()]);
     }
 
     /// The hand-over record is only useful for recent prompts; it must not grow
