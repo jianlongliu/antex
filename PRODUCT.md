@@ -33,7 +33,7 @@ The interface comes from OpenTUI; every byte of data comes from Ante. A single R
 ## Capabilities and Constraints
 
 - Static site: no backend, login, analytics, or tracking.
-- The screenshot at `docs/home.png` is real product output.
+- The screenshots at `website/assets/{home,rune,mobile}.png` are real product output.
 - Platform support is stated exactly: Arch Linux and macOS arm64; other platforms are unverified.
 - Install commands use `<version>` placeholders, never hard-coded release numbers.
 - Documentation source stays in `docs/*.md`; the site must not fork it into a second hand-maintained copy.
@@ -45,12 +45,12 @@ The interface comes from OpenTUI; every byte of data comes from Ante. A single R
 - Name: antex; the TUI wordmark is ANTEX.
 - Positioning line: "ANTEX = ANTE + OPENTUI".
 - Voice: technical, direct, no hype. The README is bilingual.
-- Visual evidence: the real TUI screenshot at `docs/home.png`; the wordmark appears inside it.
+- Visual evidence: the real TUI, Rune, and Android captures at `website/assets/{home,rune,mobile}.png`; the TUI wordmark appears inside the image.
 - Privacy stance: antex forcibly disables telemetry; the site adds no tracking.
 
 ## Evidence on Hand
 
-- `docs/home.png` (1200 × 903): real TUI home screen.
+- `website/assets/home.png`, `rune.png`, `mobile.png`: real client captures used by the landing page and showcase.
 - `README.md`: features, requirements, installation, usage, updating, uninstalling, design notes.
 - `docs/implementation.md`, `docs/pitfalls.md`, `docs/client-patches.md`: technical documentation.
 - GitHub releases: `v2026.12.01rc1` prerelease and `v2026.11.18.2` latest at the time of writing.

@@ -5,7 +5,7 @@ The client is a TUI, so a "screenshot" needs a terminal emulator: this runs the
 command in a PTY, replays its output into pyte, then draws the resulting screen
 — colours included — through ImageMagick's Pango renderer.
 
-    uv run --with pyte script/shot-home.py --out docs/home.png
+    uv run --with pyte script/shot-home.py --out website/assets/home.png
 
 Nothing here is Ante-specific; it draws whatever the command puts on screen.
 """

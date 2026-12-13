@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>界面展厅 — antex</title>
-  <meta name="description" content="antex 的真实 TUI 界面：字标、输入框、模型行、键位和页脚版本，全部由一次真实运行渲染。">
+  <title>三端界面 — antex</title>
+  <meta name="description" content="antex 的三端真实界面：OpenTUI、OpenCode Rune 和官方 OpenCode Android App，全部连接同一个 Ante 后端。">
   <meta name="theme-color" content="#f4f4f0">
-  <meta property="og:title" content="界面展厅 — antex">
-  <meta property="og:description" content="不是效果图，是脚本在 PTY 里跑真实 antex 后渲染出来的界面。">
+  <meta property="og:title" content="三端界面 — antex">
+  <meta property="og:description" content="不是效果图：同一个 antex，三种真实客户端。">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="alternate" hreflang="en" href="showcase-en.html">
   <link rel="stylesheet" href="landing.css?v=2026.12.13.3">
-  <link rel="stylesheet" href="showcase.css?v=2026.12.13.3">
+  <link rel="stylesheet" href="showcase.css?v=2026.12.13.4">
 </head>
 <body>
   <a class="skip" href="#main">跳到正文</a>
@@ -34,38 +34,54 @@
 
   <main id="main">
     <section class="showcase-hero wrap" aria-labelledby="showcase-title">
-      <h1 id="showcase-title">真实界面，<br>不靠效果图。</h1>
-      <p class="showcase-lede">这张图由 <code>script/shot-home.py</code> 从一次真实的 antex 运行渲染：终端底色、模型行、键位和页脚版本都来自程序本身。没有 mock 数据，也没有手绘占位。</p>
+      <h1 id="showcase-title"><span class="showcase-line">同一个 antex，</span><br><span class="showcase-line">三种界面。</span></h1>
+      <p class="showcase-lede">OpenTUI、OpenCode Rune 和官方 OpenCode Android App，三个真实客户端，连的是同一个 antex server。没有效果图，也没有 mock 数据。</p>
       <div class="hero-actions">
         <a class="button" href="index.html#install">安装 antex</a>
         <a class="text-link" href="docs/">阅读技术文档</a>
       </div>
     </section>
 
-    <figure class="showcase-stage wrap">
-      <a href="assets/home.png" target="_blank" rel="noopener" title="打开原始截图">
-        <img src="assets/home.png" alt="antex 真实运行截图：ANTEX 字标、Ask anything 输入框、模型行、键位和页脚版本号">
-      </a>
-      <figcaption><span>OpenTUI · 真实运行 · 2026-12-11</span><a href="assets/home.png" target="_blank" rel="noopener">打开原图</a></figcaption>
-    </figure>
+    <div class="showcase-stack wrap">
+      <figure class="showcase-panel">
+        <a href="assets/home.png" target="_blank" rel="noopener" title="打开原始截图">
+          <img src="assets/home.png" alt="antex 在 OpenTUI 中真实运行">
+        </a>
+        <figcaption><span>OpenTUI · 终端</span><a href="assets/home.png" target="_blank" rel="noopener">打开原图</a></figcaption>
+      </figure>
+
+      <div class="showcase-duo">
+        <figure class="showcase-figure">
+          <a href="assets/rune.png" target="_blank" rel="noopener" title="打开原始截图">
+            <img src="assets/rune.png" alt="OpenCode Rune 桌面客户端连接 antex">
+          </a>
+          <figcaption><span>OpenCode Rune · 桌面</span><a href="assets/rune.png" target="_blank" rel="noopener">打开原图</a></figcaption>
+        </figure>
+        <figure class="showcase-figure showcase-figure-mobile">
+          <a href="assets/mobile.png" target="_blank" rel="noopener" title="打开原始截图">
+            <img src="assets/mobile.png" alt="官方 OpenCode Android App 连接 antex">
+          </a>
+          <figcaption><span>官方 Android App · 手机</span><a href="assets/mobile.png" target="_blank" rel="noopener">打开原图</a></figcaption>
+        </figure>
+      </div>
+    </div>
 
     <section class="section wrap showcase-notes" aria-labelledby="notes-title">
       <div class="section-head">
-        <h2 id="notes-title">图里都是真的。</h2>
-        <p>这几处不是网页装饰，是客户端在这次运行里实际画出来的内容。</p>
+        <h2 id="notes-title">三个客户端，各自真实运行。</h2>
+        <p>三张图来自不同时间、不同会话的客户端实拍；它们证明三端都能工作，不冒充同一次联调。共享会话、事件和 pending 是 antex 的架构能力。</p>
       </div>
-      <div class="notes-grid">
-        <article><b>首页字标</b><p>ANTEX 是编进客户端的常量；垫片喂不进去，所以只能改源码。</p></article>
-        <article><b>输入框与模型行</b><p>Ask anything… 和 Auto · DeepSeek… 都来自这次运行；模型与 effort 由 Ante 提供。</p></article>
-        <article><b>键位</b><p>shift+tab agents / ctrl+p commands 来自 OpenTUI 的默认键位，不是网页自造。</p></article>
-        <article><b>页脚版本</b><p>ante 0.4.2 · antex 2026-12-11：后端版本与垫片构建日期，不是客户端自报的版本。</p></article>
+      <div class="notes-grid notes-grid-three">
+        <article><b>OpenTUI · 终端</b><p>仓库自带的 TUI，主题、输入框、工具块和键位都在这里；安装 antex 时一起装。</p></article>
+        <article><b>OpenCode Rune · 桌面</b><p>在 <code>Settings → Servers → Add server</code> 里把 antex 加成第二台 server；Review、Terminal、Open file 和图片走真实路由。</p></article>
+        <article><b>官方 Android App · 手机</b><p>扫码接入同一个常驻服务；消息、审批、AskUser、附件和通知继续在手机上。</p></article>
       </div>
     </section>
 
     <section class="section wrap showcase-provenance" aria-labelledby="provenance-title">
       <div class="section-head">
-        <h2 id="provenance-title">不是效果图，是渲染出来的。</h2>
-        <p>脚本在 PTY 里启动真实的 antex，把终端输出重放成屏幕，再用 ImageMagick 的 Pango 渲染成 PNG。截图会随实际版本变化。</p>
+        <h2 id="provenance-title">TUI 图是渲染出来的。</h2>
+        <p>脚本在 PTY 里启动真实的 antex，把终端输出重放成屏幕，再用 ImageMagick 的 Pango 渲染成 PNG。Rune 和 Android 图是真机截图。</p>
       </div>
       <div class="provenance-grid">
         <div class="command">
@@ -99,7 +115,7 @@
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <div><b>ANTEX</b><span>界面来自 OpenTUI；所有数据来自 Ante。MIT · 无统计 · 无跟踪 · 2026.12。</span></div>
+      <div><b>ANTEX</b><span>界面来自 OpenTUI、OpenCode Rune 和 Android；所有数据来自 Ante。MIT · 无统计 · 无跟踪 · 2026.12。</span></div>
       <div class="footer-links">
         <a href="index.html">主页</a>
         <a href="https://github.com/jianlongliu/antex">GitHub</a>

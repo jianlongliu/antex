@@ -3,6 +3,10 @@
   padding-bottom: clamp(3rem, 6vw, 5rem);
 }
 
+.showcase-line {
+  white-space: nowrap;
+}
+
 .showcase-hero h1 {
   max-width: 12ch;
   font-size: clamp(3.2rem, 9vw, 6rem);
@@ -11,61 +15,80 @@
   line-height: 0.94;
 }
 
-html[lang="zh-CN"] .showcase-hero h1 {
+html[lang="zh-CN"] .showcase-line {
+  white-space: nowrap;
+}
+
+.showcase-hero h1 {
   letter-spacing: -0.02em;
   line-height: 1.01;
 }
 
 .showcase-lede {
-  max-width: 44rem;
+  max-width: 46rem;
   margin-top: 1.7rem;
   color: var(--muted);
   font-size: clamp(1rem, 1.3vw, 1.15rem);
   line-height: 1.65;
 }
 
-.showcase-lede code {
-  font-family: var(--mono);
-  font-size: 0.86em;
-}
-
 .showcase-hero .hero-actions {
   justify-content: flex-start;
 }
 
-.showcase-stage {
-  margin-top: 1rem;
+.showcase-stack {
   margin-bottom: clamp(4rem, 8vw, 7rem);
 }
 
-.showcase-stage img {
+.showcase-panel,
+.showcase-figure {
+  margin: 0;
+}
+
+.showcase-panel img,
+.showcase-figure img {
   width: 100%;
   border: 1px solid var(--line);
   background: var(--panel);
 }
 
-.showcase-stage figcaption {
+.showcase-panel figcaption,
+.showcase-figure figcaption {
   display: flex;
   justify-content: space-between;
   gap: 1rem;
-  margin-top: 0.7rem;
+  margin-top: 0.65rem;
   color: var(--muted);
   font-family: var(--mono);
   font-size: 0.7rem;
 }
 
-.showcase-stage figcaption a {
+.showcase-panel figcaption a,
+.showcase-figure figcaption a {
   color: var(--ink);
   text-decoration: none;
 }
 
-.showcase-stage figcaption a:hover {
+.showcase-panel figcaption a:hover,
+.showcase-figure figcaption a:hover {
   color: var(--accent);
+}
+
+.showcase-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(12rem, 0.65fr);
+  gap: clamp(1.2rem, 3vw, 2rem);
+  align-items: start;
+  margin-top: clamp(1.2rem, 3vw, 2rem);
+}
+
+.showcase-figure-mobile img {
+  border-radius: 1.35rem;
 }
 
 .notes-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: clamp(1.2rem, 3vw, 2.5rem);
   margin-top: clamp(2.5rem, 5vw, 4rem);
   border-top: 1px solid var(--line);
@@ -116,12 +139,17 @@ html[lang="zh-CN"] .showcase-hero h1 {
 
 @media (max-width: 900px) {
   .notes-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
   }
 
+  .showcase-duo,
   .provenance-grid {
     grid-template-columns: 1fr;
     gap: 1.4rem;
+  }
+
+  .showcase-figure-mobile img {
+    max-width: 22rem;
   }
 }
 
@@ -130,15 +158,16 @@ html[lang="zh-CN"] .showcase-hero h1 {
     padding-top: 4.5rem;
   }
 
-  .showcase-hero h1 {
+  .showcase-line {
+  white-space: nowrap;
+}
+
+.showcase-hero h1 {
     font-size: clamp(3rem, 14vw, 4.2rem);
   }
 
-  .notes-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .showcase-stage figcaption {
+  .showcase-panel figcaption,
+  .showcase-figure figcaption {
     flex-direction: column;
     gap: 0.4rem;
   }
