@@ -302,7 +302,6 @@ html[lang="zh-CN"] .section-head h2 {
   max-height: 78vh;
   object-fit: cover;
   object-position: center;
-  border: 1px solid var(--line);
   background: transparent;
 }
 
@@ -493,7 +492,6 @@ html[lang="zh-CN"] .section-head h2 {
   flex: none;
   object-fit: contain;
   object-position: center;
-  border: 1px solid var(--line);
   background: transparent;
 }
 

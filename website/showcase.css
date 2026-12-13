@@ -48,7 +48,6 @@ html[lang="zh-CN"] .showcase-line {
 .showcase-panel img,
 .showcase-figure img {
   width: 100%;
-  border: 1px solid var(--line);
   background: transparent;
 }
 
@@ -94,7 +93,6 @@ html[lang="zh-CN"] .showcase-line {
   justify-content: center;
   height: clamp(20rem, 32vw, 30rem);
   background: transparent;
-  border: 1px solid var(--line);
   overflow: hidden;
 }
 
@@ -185,8 +183,7 @@ html[lang="zh-CN"] .showcase-line {
 
   .showcase-figure img {
     height: auto;
-    border: 1px solid var(--line);
-    background: transparent;
+      background: transparent;
     object-fit: contain;
   }
 
