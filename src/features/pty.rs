@@ -10,9 +10,11 @@
 //! only translate the protocol.
 //!
 //! Minimum supported surface: list/create per session, get/update/snapshot/
-//! delete per terminal, single-use connect tickets, and the attach WebSocket
-//! (`attached`, `replay_complete`, raw output, `resized`, `exited`). Handoff,
-//! shutdown and the `/read` route are not implemented.
+//! delete per terminal, single-use connect tickets, the attach WebSocket
+//! (`attached`, `replay_complete`, raw output, `resized`, `exited`), the
+//! session-level `/read`, `shutdown` and `handoff` (null: no migration), and
+//! shell titles from OSC 0/2. Output replay is capped at 2 MiB; older clients
+//! restore from the snapshot checkpoint.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -65,6 +67,18 @@ pub fn routes(router: Router<Store>) -> Router<Store> {
             get(list).post(create),
         )
         .route(
+            "/api/experimental/session/{sessionID}/terminal/read",
+            get(read_terminal),
+        )
+        .route(
+            "/api/experimental/persistent-pty/shutdown",
+            post(shutdown_all),
+        )
+        .route(
+            "/api/experimental/persistent-pty/handoff",
+            post(handoff),
+        )
+        .route(
             "/api/experimental/persistent-pty/{ptyID}",
             get(get_one).put(update).delete(remove),
         )
@@ -87,7 +101,6 @@ pub fn routes(router: Router<Store>) -> Router<Store> {
 struct Pty {
     id: String,
     session_id: String,
-    create_title: String,
     command: String,
     args: Vec<String>,
     cwd: String,
@@ -103,8 +116,13 @@ struct PtyState {
     parser: vt100::Parser,
     /// `(cols, rows)`.
     size: (u16, u16),
+    /// What the pane shows: `user_title` when set, otherwise `shell_title`.
     title: String,
+    /// The title the shell advertised via OSC 0/2.
+    shell_title: String,
     user_title: Option<String>,
+    /// Bytes held between reads while an OSC title is still incomplete.
+    osc: Vec<u8>,
     running: bool,
     exit_code: Option<u32>,
     /// Replay bytes from absolute offset `head` through `tail`.
@@ -271,6 +289,69 @@ async fn get_one(Path(pty_id): Path<String>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct ReadQuery {
+    #[serde(default)]
+    lines: Option<usize>,
+}
+
+/// `GET /api/experimental/session/{id}/terminal/read` — the session's most
+/// recently controlled terminal, without attaching or changing selection.
+async fn read_terminal(
+    Path(session_id): Path<String>,
+    Query(query): Query<ReadQuery>,
+) -> Response {
+    let terminal = lock(registry())
+        .values()
+        .filter(|pty| pty.session_id == session_id)
+        .max_by_key(|pty| lock(&pty.state).tail)
+        .cloned();
+    let Some(pty) = terminal else {
+        return Json(json!({ "data": null })).into_response();
+    };
+    let state = lock(&pty.state);
+    let mut text = state.parser.screen().contents();
+    if let Some(lines) = query.lines.filter(|lines| *lines > 0) {
+        let lines = lines.min(65535);
+        let kept: Vec<&str> = text.lines().rev().take(lines).collect();
+        text = kept.into_iter().rev().collect::<Vec<_>>().join("\n");
+    }
+    let (row, col) = state.parser.screen().cursor_position();
+    Json(json!({
+        "data": {
+            "ptyID": pty.id,
+            "title": state.title,
+            "cwd": pty.cwd,
+            "foregroundProcess": Value::Null,
+            "screen": {
+                "text": text,
+                "cols": state.size.0,
+                "rows": state.size.1,
+                "cursor": { "x": col, "y": row },
+            }
+        }
+    }))
+    .into_response()
+}
+
+/// `POST /api/experimental/persistent-pty/shutdown` — close every terminal.
+async fn shutdown_all() -> Response {
+    let terminals: Vec<Arc<Pty>> = lock(registry()).drain().map(|(_, pty)| pty).collect();
+    for pty in terminals {
+        let _ = lock(&pty.killer).kill();
+        let mut state = lock(&pty.state);
+        state.running = false;
+        let _ = pty.tx.send(PtyEvent::Exited { exit_code: None });
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /api/experimental/persistent-pty/handoff` — antex does not migrate a
+/// live PTY to another instance; a null handoff is the honest answer.
+async fn handoff() -> Json<Value> {
+    Json(json!({ "handoff": null }))
+}
+
 async fn update(Path(pty_id): Path<String>, Json(input): Json<UpdateInput>) -> Response {
     let Some(pty) = find(&pty_id) else {
         return not_found(&pty_id);
@@ -290,7 +371,7 @@ async fn update(Path(pty_id): Path<String>, Json(input): Json<UpdateInput>) -> R
         Some(None) => {
             let mut state = lock(&pty.state);
             state.user_title = None;
-            state.title = pty.create_title.clone();
+            state.title = state.shell_title.clone();
         }
         None => {}
     }
@@ -736,7 +817,6 @@ fn spawn_terminal(session_id: String, input: CreateInput) -> Result<Arc<Pty>, St
     let pty = Arc::new(Pty {
         id,
         session_id,
-        create_title: title.clone(),
         command,
         args: input.args,
         cwd,
@@ -747,8 +827,10 @@ fn spawn_terminal(session_id: String, input: CreateInput) -> Result<Arc<Pty>, St
         state: Mutex::new(PtyState {
             parser: vt100::Parser::new(nz(rows), nz(cols), 0),
             size: (cols, rows),
-            title,
+            title: title.clone(),
+            shell_title: title,
             user_title: None,
+            osc: Vec::new(),
             running: true,
             exit_code: None,
             output: Vec::new(),
@@ -767,6 +849,71 @@ fn spawn_terminal(session_id: String, input: CreateInput) -> Result<Arc<Pty>, St
     Ok(pty)
 }
 
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Track OSC 0/2 (`ESC ] 0 ; title BEL` / `ESC ] 2 ; title ST`) across chunk
+/// boundaries. A user title wins; clearing it falls back to the shell title.
+fn scan_title(state: &mut PtyState, chunk: &[u8]) {
+    state.osc.extend_from_slice(chunk);
+    if state.osc.len() > 4096 {
+        let drop = state.osc.len() - 4096;
+        state.osc.drain(..drop);
+    }
+    loop {
+        let start = find_bytes(&state.osc, b"\x1b]0;")
+            .into_iter()
+            .chain(find_bytes(&state.osc, b"\x1b]2;"))
+            .min();
+        let Some(start) = start else {
+            let keep = state.osc.len().saturating_sub(3);
+            state.osc.drain(..keep);
+            return;
+        };
+        if start > 0 {
+            state.osc.drain(..start);
+        }
+        let payload_start = 4;
+        let bel = state.osc[payload_start..]
+            .iter()
+            .position(|byte| *byte == 0x07)
+            .map(|position| payload_start + position);
+        let st = find_bytes(&state.osc[payload_start..], b"\x1b\\")
+            .map(|position| payload_start + position);
+        let end = match (bel, st) {
+            (Some(bel), Some(st)) => Some(bel.min(st)),
+            (Some(bel), None) => Some(bel),
+            (None, Some(st)) => Some(st),
+            (None, None) => None,
+        };
+        let Some(end) = end else {
+            return;
+        };
+        let title = String::from_utf8_lossy(&state.osc[payload_start..end])
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect::<String>()
+            .trim()
+            .to_string();
+        let consume = if state.osc.get(end) == Some(&0x07) {
+            end + 1
+        } else {
+            end + 2
+        };
+        state.osc.drain(..consume);
+        if title.is_empty() {
+            continue;
+        }
+        state.shell_title = title.clone();
+        if state.user_title.is_none() {
+            state.title = title;
+        }
+    }
+}
+
 /// Owns one terminal's output and child. Every chunk updates the screen and
 /// replay buffer before it is broadcast; exit is announced only after the
 /// reader has drained the PTY, so the last output reaches clients first.
@@ -779,6 +926,7 @@ fn pump(pty: Arc<Pty>, mut reader: Box<dyn Read + Send>, mut child: Box<dyn Chil
                 let chunk = Arc::<[u8]>::from(&buffer[..n]);
                 let mut state = lock(&pty.state);
                 state.parser.process(&buffer[..n]);
+                scan_title(&mut state, &buffer[..n]);
                 state.output.extend_from_slice(&buffer[..n]);
                 state.tail += n as u64;
                 if state.output.len() > MAX_OUTPUT_BYTES {
@@ -1069,5 +1217,50 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let response = remove(Path("pty_missing".to_string())).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn empty_state() -> PtyState {
+        PtyState {
+            parser: vt100::Parser::new(nz(24), nz(80), 0),
+            size: (80, 24),
+            title: "Terminal".to_string(),
+            shell_title: "Terminal".to_string(),
+            user_title: None,
+            osc: Vec::new(),
+            running: true,
+            exit_code: None,
+            output: Vec::new(),
+            head: 0,
+            tail: 0,
+            generation: 1,
+        }
+    }
+
+    #[test]
+    fn osc_title_survives_a_chunk_boundary_and_respects_user_title() {
+        let mut state = empty_state();
+        scan_title(&mut state, b"\x1b]2;he");
+        scan_title(&mut state, b"llo\x07");
+        assert_eq!(state.shell_title, "hello");
+        assert_eq!(state.title, "hello");
+
+        state.user_title = Some("renamed".to_string());
+        state.title = "renamed".to_string();
+        scan_title(&mut state, b"\x1b]0;shell title\x07");
+        assert_eq!(state.shell_title, "shell title");
+        assert_eq!(state.title, "renamed");
+    }
+
+    #[tokio::test]
+    async fn read_without_a_terminal_is_null_and_handoff_is_null() {
+        let response = read_terminal(
+            Path("ses_pty_none".to_string()),
+            Query(ReadQuery { lines: Some(10) }),
+        )
+        .await;
+        let body = body(response).await;
+        assert!(body["data"].is_null());
+        let body = handoff().await.0;
+        assert!(body["handoff"].is_null());
     }
 }

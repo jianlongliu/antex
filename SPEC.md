@@ -62,8 +62,7 @@ The wire protocol is opencode v2 HTTP/SSE with additive antex extensions.
   supplied.
 - SSE: `server.connected` first, monotonic `seq`/cursor, `Last-Event-ID` replay. Durable frames are
   preserved; token deltas are live-only and rebuilt from the matching `*.ended` event.
-- Unsupported experimental paths answer `404`; non-experimental legacy reads may keep the empty
-  `200` fallback for TUI compatibility. Writes never use that fallback.
+- Unknown reads answer `404`. Only explicit empty-read routes (for example `/api/config/shell` → `[]`) return an empty list; writes never fall through.
 - `export?sanitize=true` answers `501` until real redaction exists; it must not return the
   unredacted log under a sanitized label.
 
@@ -85,7 +84,8 @@ The wire protocol is opencode v2 HTTP/SSE with additive antex extensions.
 - **worktree / artifacts / media / jobs / automations**: capabilities false until implemented.
 - **Ante TUI reconnect UI**: Ante's SSE reconnect is a plain `Info` event with no visible TUI state;
   tracked in `STATUS.md`, not fixable in antex without an upstream change or watcher.
-- **Full terminal handoff/shutdown/read, OSC title, >2 MiB replay**: not done.
+- **Terminal replay >2 MiB**: output replay is capped at 2 MiB and restores from snapshot
+  checkpoint; handoff is null (no migration), shutdown closes all PTYs.
 
 ## 7. Change process
 

@@ -53,7 +53,7 @@
 
 ## 屏蔽做不了的入口
 
-Ante 没有 VCS/diff、分享、PTY（**MCP 与 undo/redo 已于 2026-10-22 转正**，不再属于这类）。垫片对这些一律答 **200 + 空**（落进通用 fallback 也是 200），**不报错**——所以它们的坏法是「点了没反应」或空面板，不是弹错误框。这类入口分四层摘：
+Ante 没有 VCS/diff、分享、PTY（**MCP 与 undo/redo 已于 2026-10-22 转正**，不再属于这类）。TUI 对这些入口仍靠客户端补丁摘除；垫片**不再用 200 空兜底**——未知 GET 现在回 404，TUI 真正依赖的空读（如 `/api/config/shell`）是显式路由。Rune 的 VCS/PTY 是真实功能，不在 TUI 黑名单之列。这类入口分四层摘：
 
 **`/connect` 不在其列**（2026-10-14 起）：垫片接了 integration 接口与供应商登录，命令从黑名单里撤掉了。**唯一还挂在「Ante 没有」上的登录**是 Anthropic 订阅——它的按钮照样在，点了会明确报「还没实现」，不是静默。
 
@@ -79,7 +79,7 @@ Ante 没有 VCS/diff、分享、PTY（**MCP 与 undo/redo 已于 2026-10-22 转�
 }
 ```
 
-⚠ **靠文件的那两层丢了就回面板**（症状：`/diff`、`/plugins`、`/btw` 重新出现在面板里，`<leader>t`、`<leader>u` 这些键又活了）⇒ 文件里要有，垫片（`.6` 起）也把它们钉住。**`keybinds` 那层不是装饰**：`config/keybind.ts` 给 `terminal.toggle/select/close`、`session.background` 都配了默认键（`<leader>t/down/up`、`ctrl+b`），而客户端补丁的黑名单只把它们从**面板**里摘掉，**按键照样触发**——那些请求垫片一律答 200 + 空，点了就是静默无反应。
+⚠ **靠文件的那两层丢了就回面板**（症状：`/diff`、`/plugins`、`/btw` 重新出现在面板里，`<leader>t`、`<leader>u` 这些键又活了）⇒ 文件里要有，垫片（`.6` 起）也把它们钉住。**`keybinds` 那层不是装饰**：`config/keybind.ts` 给 `terminal.toggle/select/close`、`session.background` 都配了默认键（`<leader>t/down/up`、`ctrl+b`），而客户端补丁的黑名单只把它们从**面板**里摘掉，**按键照样触发**——那些请求现在会收到 404，不再是静默 200。
 
 **不摘的**：`/cd`、`/editor`、`/timeline`、`/variants`、`/themes`、`/settings`、`/debug`、`/open`、`/sessions`——要么纯客户端、要么垫片答得出真数据；`/cd` 现在会明确报「Ante 没有换目录接口」而不是静默；**`/variants` 有真实现了**（垫片把模型档位梯子报进 `/api/model` 的 `variants`，选中后落到 Ante 的 effort，见 [implementation.md](implementation.md)「思考档位」）。
 

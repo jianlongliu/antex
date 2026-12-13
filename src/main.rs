@@ -11273,6 +11273,7 @@ async fn main() {
         .route("/api/experimental/fs/write", post(fs_write))
         .route("/api/agent", get(agents))
         .route("/api/config", get(config))
+        .route("/api/config/shell", get(bare_empty_array))
         .route("/api/config/providers", get(config_providers))
         .route("/api/provider", get(providers))
         .route("/api/model", get(models))
@@ -11465,26 +11466,15 @@ async fn main() {
 /// Unknown reads answer with the envelope so list-shaped reads do not blow up;
 /// the client's next error names the shape that is actually wanted.
 async fn fallback(req: axum::extract::Request) -> Response {
-    // A read nobody implemented can honestly answer "empty": every caller of
-    // these legacy panels treats an empty list as "nothing here". A write, or an
-    // unknown experimental endpoint, cannot: a 200 tells a probing client the
-    // feature exists, and Rune then opens a pane that can never work. Keep the
-    // empty read fallback for the TUI's legacy routes, but say 404 for writes and
-    // for `/api/experimental/*`.
-    let experimental = req.uri().path().starts_with("/api/experimental/");
-    if experimental || !matches!(*req.method(), Method::GET | Method::HEAD) {
-        return unsupported_route(format!(
-            "{} {} is not implemented by antex.",
-            req.method(),
-            req.uri().path()
-        ));
-    }
-    Json(json!({
-        "location": location(),
-        "data": [],
-        "info": { "project": { "id": "prj_shim" } },
-    }))
-    .into_response()
+    // Every read that is legitimately empty now has an explicit route (for
+    // example `/api/config/shell` answers `[]`). An unknown path is not a
+    // feature: answering 200 with an empty envelope made probes believe a
+    // Browser/Terminal/VCS panel existed and hid real client bugs. Say 404.
+    unsupported_route(format!(
+        "{} {} is not implemented by antex.",
+        req.method(),
+        req.uri().path()
+    ))
 }
 
 #[cfg(test)]
@@ -14834,15 +14824,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_experimental_reads_are_404_not_fake_success() {
+    async fn unknown_reads_are_404_not_fake_success() {
         let request = axum::http::Request::builder()
             .method(Method::GET)
             .uri("/api/experimental/browser/state")
             .body(axum::body::Body::empty())
             .expect("request");
-        let response = fallback(request).await;
         assert_eq!(
-            response.status(),
+            fallback(request).await.status(),
             axum::http::StatusCode::NOT_FOUND
         );
 
@@ -14853,8 +14842,13 @@ mod tests {
             .expect("request");
         assert_eq!(
             fallback(legacy).await.status(),
-            axum::http::StatusCode::OK
+            axum::http::StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn config_shells_is_an_explicit_empty_array() {
+        assert_eq!(bare_empty_array().await.0, json!([]));
     }
 
     #[tokio::test]
