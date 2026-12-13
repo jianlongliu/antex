@@ -468,7 +468,9 @@ Limitations: in-session `/cd`, background shells, server media references and sl
 
 ### Rune desktop
 
-OpenCode Rune speaks the same v2 HTTP/SSE API. antex does not launch it: install Rune yourself, then add the shim as a second server.
+OpenCode Rune speaks the same v2 HTTP/SSE API. antex does not launch it: install Rune yourself, then add the shim as a second server. Upstream latest dev builds are expected to work; the matrix below was verified on `0.0.0-dev-588`.
+
+- Repo: [anomalyco/opencode-rune](https://github.com/anomalyco/opencode-rune) · Downloads: [Releases](https://github.com/anomalyco/opencode-rune/releases).
 
 - `Settings → Servers → Add server`: address `http://<host>:42100`, username `opencode`, password from pairing or `ANTEX_TOKEN`.
 - Keep Rune's local opencode sidecar if you want both; the shim is just another server.
@@ -546,7 +548,9 @@ tailscale serve --bg http://127.0.0.1:41999
 
 ### Rune 桌面端
 
-OpenCode Rune 说同一套 v2 HTTP/SSE 协议。antex 不负责启动它：自己装 Rune，再把垫片当成第二台 server。
+OpenCode Rune 说同一套 v2 HTTP/SSE 协议。antex 不负责启动它：自己装 Rune，再把垫片当成第二台 server。一般以上游最新 dev 构建为准；下面矩阵在 `0.0.0-dev-588` 实测。
+
+- 仓库：[anomalyco/opencode-rune](https://github.com/anomalyco/opencode-rune) · 下载：[Releases](https://github.com/anomalyco/opencode-rune/releases)。
 
 - `Settings → Servers → Add server`：地址 `http://<host>:42100`，用户名 `opencode`，密码用配对 token 或 `ANTEX_TOKEN`。
 - 想同时用 Rune 本地 opencode 和 antex，就保留它的 sidecar；两者是并列 server。

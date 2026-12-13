@@ -1,6 +1,6 @@
 # Rune 桌面客户端
 
-OpenCode (Rune) 是 anomalyco 的 Rust 桌面客户端，直接说 opencode v2 的 HTTP/SSE API。antex 不 fork 它：兼容层在 `src/adapters/rune`，连接走 Rune 自带的 `Settings → Servers → Add server`。
+OpenCode (Rune) 是 anomalyco 的 Rust 桌面客户端，直接说 opencode v2 的 HTTP/SSE API。仓库：[anomalyco/opencode-rune](https://github.com/anomalyco/opencode-rune)；下载：[Releases](https://github.com/anomalyco/opencode-rune/releases)。一般以上游最新 dev 构建为准；本文矩阵在 `0.0.0-dev-588` 实测。antex 不 fork 它：兼容层在 `src/adapters/rune`，连接走 Rune 自带的 `Settings → Servers → Add server`。
 
 ## 连接
 
@@ -11,7 +11,7 @@ OpenCode (Rune) 是 anomalyco 的 Rust 桌面客户端，直接说 opencode v2 �
 
 ## Arch
 
-Arch 包只装 `antex`、`antex-tui`、`opencode2`，不带 Rune 本体；Rune 从 [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) 自己下载 AppImage/DEB/RPM，再用 Add server 连 antex。
+Arch 包只装 `antex`、`antex-tui`、`opencode2`，不带 Rune 本体；Rune 从 [opencode-rune Releases](https://github.com/anomalyco/opencode-rune/releases) 自己下载 AppImage/DEB/RPM（仓库见 [anomalyco/opencode-rune](https://github.com/anomalyco/opencode-rune)），再用 Add server 连 antex。
 
 ## Windows（远程）
 
