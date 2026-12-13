@@ -16,9 +16,9 @@ Interface, theme and keybindings come from OpenTUI; the phone runs the official 
 
 **Web:** [jianl.dev/antex](https://jianl.dev/antex/) · [GitHub Pages](https://jianlongliu.github.io/antex/) · [Interface showcase](https://jianl.dev/antex/showcase.html) · [技术文档](https://jianl.dev/antex/docs/)
 
-![antex home screen](docs/home.png)
+<img src="docs/mobile.png" width="360" alt="antex on the official OpenCode Android app">
 
-<sub>Screenshot 2026-12-11 · opencode 2.4.3 · Ante 0.4.2 · Rust 1.99.1</sub>
+<sub>Screenshot 2026-12-13 · official OpenCode Android app · antex 2026.12.13</sub>
 
 </div>
 
