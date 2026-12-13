@@ -3,7 +3,7 @@
 # 触发：Actions 页面 Run workflow，或
 #   gh workflow run package.yml --ref <branch>
 #
-# 版本会带上提交号（2026.12.11rc2.git.<sha>），避免 artifact 看起来像正式 rc2。
+# 版本会带上提交号（<pkgver>.git.<sha>），避免 artifact 看起来像正式 rc。
 name: package
 
 on:
@@ -30,9 +30,10 @@ jobs:
           short=$(git rev-parse --short=7 HEAD)
           mkdir -p build
           cp PKGBUILD build/
-          sed -i "s/^pkgver=.*/pkgver=2026.12.11rc2.git.${short}/" build/PKGBUILD
+          pkgver=$(sed -n 's/^pkgver=//p' build/PKGBUILD)
+          sed -i "s/^pkgver=.*/pkgver=${pkgver}.git.${short}/" build/PKGBUILD
           # PKGBUILD 默认按 tag 拉源码；这里改成当前 checkout 的本地分支，
-          # 让 artifact 编的是这次提交，而不是旧的 v2026.12.11rc2。
+          # 让 artifact 编的是这次提交，而不是旧的 tag。
           git clone --no-hardlinks "$GITHUB_WORKSPACE" build/antex
           git -C build/antex checkout -B package-src "$GITHUB_SHA"
 
