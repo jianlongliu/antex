@@ -25,6 +25,7 @@ if [ -f docs/book.toml ]; then
     cp docs/SUMMARY.md docs/index.md "$docs_tmp/src/"
     cp docs/book.toml "$docs_tmp/book.toml"
     cp -R docs/theme "$docs_tmp/theme"
+    # -i.bak works with both BSD and GNU sed; remove the backups afterwards.
     sed -i.bak 's|](\.\./README\.md)|](https://github.com/jianlongliu/antex/blob/master/README.md)|g' "$docs_tmp"/src/*.md
     rm -f "$docs_tmp"/src/*.md.bak
     mdbook build "$docs_tmp" -d "$PWD/build/docs"
