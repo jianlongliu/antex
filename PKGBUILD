@@ -10,7 +10,7 @@
 # 装完之后 antex 认哪个客户端：源码里写死 `$HOME/.local/bin/antex-tui`；若存在上游
 # `opencode` 二进制，才走它的回退路径。
 pkgname=antex
-pkgver=2026.12.13
+pkgver=2027.01.01rc1
 pkgrel=1
 pkgdesc="Ante agent, driven by the opencode v2 TUI (antex)"
 arch=('x86_64')
