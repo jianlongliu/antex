@@ -3599,23 +3599,15 @@ fn mcp_server_info(server: &McpServerInfo) -> Value {
 
 /// Ante's `Evt::ShellOutput` as the client's `session.shell.ended` payload.
 ///
-/// The two sides report different amounts: Ante gives the command, its stdout and
-/// stderr kept apart, and the exit code — nothing else. The client's `Shell.Info`
-/// wants an id, a status, a working directory and a combined-output size, and
-/// since `!cmd` runs to completion inside one request there is no live tail to
-/// page: the whole output is in this one answer, so `OutputOutput` reports it as
-/// a single page with the cursor already at the end.
-fn shell_ended(session: &str, shell_id: &str, command: &str, stdout: &str, stderr: &str, exit_code: Option<i32>) -> Value {
-    // Ante keeps the streams apart; the client's cell draws one block, so they
-    // are joined in the order a terminal would have shown them.
-    let mut text = stdout.to_string();
-    if !stderr.is_empty() {
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(stderr);
-    }
-    let size = text.len();
+/// The two sides report different amounts: Ante gives the command, its merged
+/// output (stdout and stderr in the order written, since protocol 0.5), and
+/// the exit code — nothing else. The client's `Shell.Info` wants an id, a
+/// status, a working directory and a combined-output size, and since `!cmd`
+/// runs to completion inside one request there is no live tail to page: the
+/// whole output is in this one answer, so `OutputOutput` reports it as a
+/// single page with the cursor already at the end.
+fn shell_ended(session: &str, shell_id: &str, command: &str, output: &str, exit_code: Option<i32>) -> Value {
+    let size = output.len();
     let info = json!({
         "id": shell_id,
         "status": "exited",
@@ -3633,7 +3625,7 @@ fn shell_ended(session: &str, shell_id: &str, command: &str, stdout: &str, stder
     json!({
         "sessionID": session,
         "shell": info,
-        "output": { "output": text, "cursor": size, "size": size, "truncated": false },
+        "output": { "output": output, "cursor": size, "size": size, "truncated": false },
     })
 }
 
@@ -4713,6 +4705,7 @@ async fn attach_session(
             let op = Op::ResumeSession {
                 session_id,
                 unattended: false,
+                terminal: false,
                 // The snapshot pins the tool set, so no filters are needed; the
                 // permission mode is not always pinned, and 0.3.5 accepts it here.
                 tools: None,
@@ -4720,6 +4713,7 @@ async fn attach_session(
                 exclude_tools: None,
                 credential: None,
                 permission_mode: Some(mode),
+                max_steps_per_turn: None,
             };
             if let Err(err) = ops.send(ante_sdk::protocol::op_msg(op)).await {
                 log_line(&format!("ante: 恢复会话 {id} 发送失败：{err}"));
@@ -4788,10 +4782,9 @@ async fn attach_session(
     if resumed_effort.is_some() {
         // `SessionUpdate` carries effort as part of the model spec; a bare effort
         // with no model id would be rejected as a half-filled switch.
-        update.model = Some(ante_sdk::protocol::ModelSpec {
+        update.model = Some(ante_sdk::protocol::ModelUpdate {
             id: effort_model(store, id),
             effort: resumed_effort,
-            ..Default::default()
         });
     }
     let _ = ops.send(ante_sdk::protocol::op_msg(Op::UpdateSession(update))).await;
@@ -5914,14 +5907,14 @@ async fn pump_events(store: &Store, mut rx: EventReceiver) -> String {
             }
             // `!command` finished. Ante answers the `ShellInput` once, with the
             // merged result; the request that sent it is waiting on this.
-            Evt::ShellOutput { command, stdout, stderr, exit_code } => {
+            Evt::ShellOutput { command, output, exit_code } => {
                 let waited = msg
                     .parent
                     .as_ref()
                     .and_then(|parent| store.ante.shell_waits.lock().ok()?.remove(&parent.to_string()));
                 if let Some(waited) = waited {
                     let shell_id = waited["shellID"].as_str().unwrap_or_default().to_string();
-                    let payload = shell_ended(&session, &shell_id, &command, &stdout, &stderr, exit_code);
+                    let payload = shell_ended(&session, &shell_id, &command, &output, exit_code);
                     // Held for the request that is still waiting: the answer has
                     // to reach it, because it closes the client's call.
                     store.ante.remember_shell(shell_id.clone(), payload.clone());
@@ -6544,10 +6537,9 @@ async fn session_model(
     {
         let update = ante_sdk::protocol::SessionUpdate {
             provider: Some(provider),
-            model: Some(ante_sdk::protocol::ModelSpec {
+            model: Some(ante_sdk::protocol::ModelUpdate {
                 id,
                 effort: effort_for_variant(variant.as_deref()),
-                ..Default::default()
             }),
             ..Default::default()
         };
@@ -9153,7 +9145,29 @@ fn replay_session(id: &str, handed: &[(String, String)]) -> Vec<Value> {
         // A turn id is the op that submitted the prompt, and the `UserInput` line
         // carries that op as its parent. Keep it before the typed parse below.
         let parent = wrapper.get("parent").and_then(|value| value.as_str()).map(str::to_string);
-        let Ok(event) = serde_json::from_value::<Evt>(event.clone()) else {
+        // Ante before 0.5 split a shell's output into `stdout` and `stderr`;
+        // 0.5 merges them into `output` in write order. Logs written by the
+        // older host still carry only the two old fields, which the new event
+        // would read as an empty `output` — fold them the way the old shim did.
+        let mut event = event.clone();
+        if let Some(shell) = event.get_mut("ShellOutput").and_then(Value::as_object_mut)
+            && !shell.contains_key("output")
+        {
+            let mut text = shell
+                .get("stdout")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let stderr = shell.get("stderr").and_then(Value::as_str).unwrap_or_default();
+            if !stderr.is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(stderr);
+            }
+            shell.insert("output".to_string(), Value::String(text));
+        }
+        let Ok(event) = serde_json::from_value::<Evt>(event) else {
             continue;
         };
         let created = wrapper
@@ -9326,9 +9340,9 @@ fn replay_session(id: &str, handed: &[(String, String)]) -> Vec<Value> {
             // — it belongs to no model call — so it goes straight into the
             // transcript at the point it happened, under its own shell id. The
             // live path publishes the same row from the same fields.
-            Evt::ShellOutput { command, stdout, stderr, exit_code } => {
+            Evt::ShellOutput { command, output, exit_code } => {
                 let shell_id = format!("sh_{:016x}{:04x}", created as u64, ordinal);
-                let payload = shell_ended(id, &shell_id, &command, &stdout, &stderr, exit_code);
+                let payload = shell_ended(id, &shell_id, &command, &output, exit_code);
                 let mut row = payload["shell"].clone();
                 row["output"] = payload["output"].clone();
                 row["type"] = json!("shell");
@@ -14137,11 +14151,11 @@ mod tests {
         assert!(store.ante.staged_revert("ses_a").is_none());
     }
 
-    /// Ante keeps stdout and stderr apart and the client draws one block; the
-    /// joined text is what the cell shows, in the order a terminal would have.
+    /// Ante 0.5 hands back stdout and stderr already merged in write order, so
+    /// the cell draws exactly what the event carried.
     #[test]
-    fn a_shell_result_merges_both_streams_for_the_cell() {
-        let payload = shell_ended("ses_a", "sh_1", "false", "out\n", "err\n", Some(1));
+    fn a_shell_result_passes_the_merged_output_through() {
+        let payload = shell_ended("ses_a", "sh_1", "false", "out\nerr\n", Some(1));
         assert_eq!(payload["output"]["output"], json!("out\nerr\n"));
         assert_eq!(payload["shell"]["command"], json!("false"));
         assert_eq!(payload["shell"]["exit"], json!(1));
@@ -14151,14 +14165,13 @@ mod tests {
         assert_eq!(payload["sessionID"], json!("ses_a"));
     }
 
-    /// Nothing on stderr means no separator gets invented, and an empty result
-    /// still has to be a well-formed page.
+    /// An empty result still has to be a well-formed page.
     #[test]
-    fn a_shell_result_leaves_an_empty_stream_alone() {
-        let payload = shell_ended("ses_a", "sh_1", "true", "only\n", "", Some(0));
+    fn a_shell_result_leaves_empty_output_alone() {
+        let payload = shell_ended("ses_a", "sh_1", "true", "only\n", Some(0));
         assert_eq!(payload["output"]["output"], json!("only\n"));
 
-        let empty = shell_ended("ses_a", "sh_2", "true", "", "", Some(0));
+        let empty = shell_ended("ses_a", "sh_2", "true", "", Some(0));
         assert_eq!(empty["output"]["output"], json!(""));
         assert_eq!(empty["output"]["size"], json!(0));
         assert_eq!(empty["output"]["cursor"], json!(0));
@@ -14180,7 +14193,7 @@ mod tests {
         // Without a matching wait entry there is no request to answer: this is a
         // replayed row and must be dropped.
         let replay = store.ante.dropping(
-            &Evt::ShellOutput { command: "ls".into(), stdout: "x".into(), stderr: String::new(), exit_code: Some(0) },
+            &Evt::ShellOutput { command: "ls".into(), output: "x".into(), exit_code: Some(0) },
             Some("op_old"),
         );
         assert!(matches!(replay, Replay::Replay));
@@ -14188,7 +14201,7 @@ mod tests {
         // The awaited op id gets through.
         store.ante.shell_waits.lock().unwrap().insert("op_new".to_string(), json!({}));
         let fresh = store.ante.dropping(
-            &Evt::ShellOutput { command: "ls".into(), stdout: "x".into(), stderr: String::new(), exit_code: Some(0) },
+            &Evt::ShellOutput { command: "ls".into(), output: "x".into(), exit_code: Some(0) },
             Some("op_new"),
         );
         assert!(matches!(fresh, Replay::Pass));
@@ -14301,8 +14314,7 @@ mod tests {
         let output = store.ante.dropping(
             &Evt::ShellOutput {
                 command: "ls".into(),
-                stdout: "x".into(),
-                stderr: String::new(),
+                output: "x".into(),
                 exit_code: Some(0),
             },
             Some("op_shell"),
@@ -14329,7 +14341,7 @@ mod tests {
         let line = json!({
             "timestamp": "2026-10-22T00:00:00Z",
             "id": "evt_shell",
-            "event": { "ShellOutput": { "command": "echo hi", "stdout": "hi\n", "stderr": "", "exit_code": 0 } },
+            "event": { "ShellOutput": { "command": "echo hi", "output": "hi\n", "exit_code": 0 } },
         });
         std::fs::write(&log, format!("{line}\n")).expect("write log");
 
@@ -14350,6 +14362,37 @@ mod tests {
         assert_eq!(rows[0]["output"]["output"], json!("hi\n"));
         assert!(rows[0]["shellID"].as_str().is_some_and(|id| id.starts_with("sh_")));
 
+    }
+
+    /// Logs written before Ante 0.5 keep a shell's stdout and stderr in two
+    /// fields; reopening an old session must still show what the command said.
+    #[test]
+    fn an_old_shell_row_folds_stdout_and_stderr_into_output() {
+        let dir = std::env::temp_dir().join(format!("antex-shell-replay-old-{}", std::process::id()));
+        let archive = "ses_shell_replay_old";
+        std::fs::create_dir_all(dir.join("sessions").join(archive)).expect("temp session dir");
+        let log = dir.join("sessions").join(archive).join("events.jsonl");
+        let line = json!({
+            "timestamp": "2026-10-22T00:00:00Z",
+            "id": "evt_shell_old",
+            "event": { "ShellOutput": { "command": "echo hi", "stdout": "hi\n", "stderr": "", "exit_code": 0 } },
+        });
+        std::fs::write(&log, format!("{line}\n")).expect("write log");
+
+        let _guard = ANTE_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("ANTE_HOME");
+        // SAFETY: this test owns the variable for its duration; the suite runs on
+        // one thread per test and nothing else reads ANTE_HOME concurrently here.
+        unsafe { std::env::set_var("ANTE_HOME", &dir) };
+        let rows = replay_session(archive, &[]);
+        match previous {
+            Some(value) => unsafe { std::env::set_var("ANTE_HOME", value) },
+            None => unsafe { std::env::remove_var("ANTE_HOME") },
+        }
+
+        assert_eq!(rows.len(), 1, "one shell row");
+        assert_eq!(rows[0]["type"], json!("shell"));
+        assert_eq!(rows[0]["output"]["output"], json!("hi\n"));
     }
 
     /// A cancelled turn can end with only a `Thinking` block. The transcript

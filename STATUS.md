@@ -1,6 +1,6 @@
 # STATUS
 
-状态基线：2026-12-13。`cargo test --locked` 215 passed。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 已确认可用。
+状态基线：2027-01-01。`cargo test --locked` 216 passed；协议跟到 Ante 0.5.1（ante-sdk 0.5.0）。Rune `0.0.0-dev-588` 上 Review 与 Terminal 已实测；Open file 的根路径/相对路径修复已落，UI 已确认可用。
 
 本文件是**活状态**：契约在 [`SPEC.md`](SPEC.md)，用户安装/功能在 [`README.md`](README.md)，实现细节在 [`docs/implementation.md`](docs/implementation.md)。每完成一项任务或提交，更新本文件的「待做 / 已完成 / 已知限制」，不写流水账。
 
@@ -50,6 +50,7 @@
 
 ## 本轮已完成
 
+- Ante 0.5.1 协议适配（ante-sdk 0.5.0）：`Evt::ShellOutput` 改吃合并后的 `output`；`SessionUpdate.model` 改 `ModelUpdate`；`ResumeSession` 补 `terminal` / `max_steps_per_turn`；0.4.x 旧日志的 `ShellOutput`（stdout/stderr）在回放时折叠成 output。`cargo test --locked` 216 passed。
 - Review 2026-12-13：P0 修复 SSE 满环自噬、PTY 尺寸上限、VCS textconv/clean filter、PTY SIGHUP 升级；P1 修复 ticket 日志脱敏、enqueued 不 replay、per-session agent 上报、`/wait` 不继承别会话 busy、断线 acked 回队、删除 tombstone 双 id、session delete 清 PTY。
 - PTY 多客户端：controller/takeover、`controller_changed`、`persistent-pty.added/updated/removed`、退出 2s 自动回收。
 - VCS：patch 总量 10 MB / 单文件 2 MB 上限、git 超时 kill 子进程、默认 full-file context。
